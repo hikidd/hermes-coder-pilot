@@ -68,4 +68,4 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           version=$(node -p 'require("./package.json").version')
-          scripts/publish-dist.sh "$GITHUB_WORKSPACE/artifacts/coder-pilot-$version.tar.gz" "$version" "$SOURCE_SHA"
+          scripts/publish-release.sh "$GITHUB_WORKSPACE/artifacts/coder-pilot-$version.tar.gz" "$version" "$SOURCE_SHA"

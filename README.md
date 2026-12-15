@@ -4,19 +4,19 @@
 
 - GitHub 仓库：`hikidd/hermes-coder-pilot`
 - Hermes 插件 ID：`coder-pilot`，页面：`/coder-pilot`
-- `main` 是开发源码；`dist` 是供 Hermes 直接安装的预构建插件。两者在同一个仓库。
+- `main` 是开发源码；`release` 是供 Hermes 直接安装的预构建插件。原 `dist` 分支为兼容旧链接而保留，不再更新。
 - 支持查看 Coder 工作区、接入 cc1～cc5 会话、派发任务、读取终端、传递文件，以及显式启动和停止会话。
 
 ## 安装
 
-在目标 Hermes profile 的环境中，选择正式 Release 提供的 `dist` 提交 SHA，然后安装并启用：
+在目标 Hermes profile 的环境中，选择正式 Release 提供的 `release` 提交 SHA，然后安装并启用：
 
 ```sh
-hermes plugins install https://github.com/hikidd/hermes-coder-pilot.git --ref DIST_COMMIT_SHA
+hermes plugins install https://github.com/hikidd/hermes-coder-pilot.git --ref RELEASE_COMMIT_SHA
 hermes plugins enable coder-pilot
 ```
 
-将 `DIST_COMMIT_SHA` 换成对应版本的发布提交；**不要省略 `--ref` 安装默认 `main`**，源码分支不含预构建产物。也可下载 GitHub Release 的 `coder-pilot-<版本>.tar.gz` 和 `.sha256`，在同一目录用 `sha256sum -c` 校验后解压到目标 profile 的 `plugins` 目录，使 `plugin.yaml` 位于 `<Hermes home>/plugins/coder-pilot/`，再启用插件。安装包无需重新执行 `npm install`。
+将 `RELEASE_COMMIT_SHA` 换成对应版本的发布提交；**不要省略 `--ref` 安装默认 `main`**，源码分支不含预构建产物。也可下载 GitHub Release 的 `coder-pilot-<版本>.tar.gz` 和 `.sha256`，在同一目录用 `sha256sum -c` 校验后解压到目标 profile 的 `plugins` 目录，使 `plugin.yaml` 位于 `<Hermes home>/plugins/coder-pilot/`，再启用插件。安装包无需重新执行 `npm install`。
 
 运行需要支持统一插件包和 Desktop SDK 的 Hermes、Linux 上的 Node `>=24.9.0`、宿主提供的 Python Web 依赖，以及 Coder Linux Agent、tmux 和现有 cc1～cc5 启动器。Python 桥接的 Unix HTTP 连接池在 `httpx==0.28.1` / `httpcore==1.0.9` 上验证，无法确认对端身份时不会回退到未验证传输。
 
@@ -48,7 +48,7 @@ npm run pack:current
 
 Python 测试依赖见 `requirements-dev.txt`；在隔离虚拟环境中运行 `scripts/test-python.py`。打包仅包含明确定义的 18 个安装文件，不包含工作目录里未跟踪的文件、运行目录或凭据。
 
-发布从本仓 `main` 手动触发发布工作流。工作流构建选定的源码提交并验证安装包，只将预构建安装快照发布到同仓 `dist`，版本标签指向发行提交，GitHub Release 提供 `.tar.gz` 与 `.sha256`。部署人员可以固定 SHA 安装；不要直接编辑 `dist`，也不要复用旧发布仓的同步脚本。
+发布从本仓 `main` 手动触发发布工作流。工作流构建选定的源码提交并验证安装包，只将预构建安装快照发布到同仓 `release`，版本标签指向发行提交，GitHub Release 提供 `.tar.gz` 与 `.sha256`。部署人员可以固定 SHA 安装；不要直接编辑 `release`，也不要复用旧发布仓的同步脚本。
 
 ## 许可证
 
