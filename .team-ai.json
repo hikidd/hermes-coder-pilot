@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "tests": {
+    "node": {
+      "check": ["npm", "run", "check"],
+      "test": ["npm", "run", "test:integration"],
+      "build": ["npm", "run", "build"]
+    },
+    "bridge": {
+      "check": [".venv/bin/python", "-I", "scripts/test-python.py"],
+      "test": [".venv/bin/python", "-I", "scripts/test-python.py"]
+    },
+    "python-syntax": {
+      "check": [".venv/bin/python", "-I", "-m", "compileall", "-q", "__init__.py", "hermes_bridge.py", "hermes_identity.py", "dashboard", "scripts", "tests"]
+    },
+    "browser": {
+      "build": ["npm", "run", "build:browser-fixture"]
+    },
+    "file-service": {
+      "test": ["node", "scripts/verify-file-service.mjs"]
+    },
+    "package": {
+      "build": ["npm", "run", "pack:current"],
+      "check": ["python3", "-I", "scripts/verify-package.py", "artifacts/coder-pilot-2.0.0.tar.gz", "--node", "node"]
+    }
+  },
+  "services": {
+    "mock": {
+      "port_env": "MOCK_CODER_PORT",
+      "command": ["node", "--import", "tsx", "tests/fixtures/mock-coder.ts"],
+      "env": { "MOCK_CODER_PORT": "{port}" },
+      "prepare": [],
+      "health": { "path": "/cli-auth", "statuses": [200] },
+      "readiness_timeout": 30
+    },
+    "browser": {
+      "port_env": "FIXTURE_PORT",
+      "command": [".venv/bin/python", "-I", "scripts/browser-server.py", "--port", "{port}"],
+      "env": {},
+      "prepare": [],
+      "health": { "path": "/__fixture/health", "statuses": [200] },
+      "readiness_timeout": 30
+    }
+  }
+}

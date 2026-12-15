@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "module": "NodeNext", "moduleResolution": "NodeNext",
+    "jsx": "react-jsx", "lib": ["ES2023", "ES2024.Promise", "DOM", "DOM.Iterable"],
+    "strict": true, "noUncheckedIndexedAccess": true, "skipLibCheck": true,
+    "esModuleInterop": true, "allowImportingTsExtensions": true,
+    "resolveJsonModule": true, "noEmit": true
+  },
+  "include": ["src", "tests"]
+}

@@ -1,0 +1,6 @@
+# 与已核实 Hermes 上游的 web/http 依赖保持一致，仅用于本地验证。
+fastapi==0.133.1
+starlette==1.9.0
+httpx==0.28.1
+httpcore==1.0.9
+uvicorn==0.54.0

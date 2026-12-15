@@ -1,0 +1,38 @@
+{
+  "name": "coder-pilot",
+  "version": "2.0.0",
+  "description": "在 Hermes 中向 Coder 工作区派发开发任务，并接收执行结果。",
+  "type": "module",
+  "license": "Apache-2.0 AND MIT",
+  "repository": "github:hikidd/hermes-coder-pilot",
+  "engines": {
+    "node": ">=24.9.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:browser-fixture": "node scripts/build-browser-fixture.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "test:integration": "tsx --test tests/integration/*.test.ts",
+    "test:python": ".venv/bin/python -I scripts/test-python.py",
+    "check": "npm run typecheck && npm test && npm run build",
+    "pack:current": "node scripts/pack-current.mjs",
+    "mock:coder": "tsx tests/fixtures/mock-coder.ts"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/headless": "6.0.0",
+    "@xterm/xterm": "6.0.0",
+    "ws": "8.22.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.27.7",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}
