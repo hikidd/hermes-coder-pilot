@@ -113,8 +113,8 @@
   font: var(--dc-weight-medium) var(--dc-type-caption)/var(--dc-leading) var(--dc-font-sans);
   text-decoration: none; white-space: nowrap; cursor: pointer;
 }
-.dc-root button:hover:not(:disabled), .dc-root .dc-button:hover:not([aria-disabled="true"]) { background: var(--dc-soft); border-color: var(--dc-muted); }
-.dc-root button:active:not(:disabled), .dc-root .dc-button:active:not([aria-disabled="true"]) { background: var(--dc-blue-soft); border-color: var(--dc-blue); }
+.dc-root button:hover:not(:disabled):where(:not([aria-disabled="true"])), .dc-root .dc-button:hover:not([aria-disabled="true"]) { background: var(--dc-soft); border-color: var(--dc-muted); }
+.dc-root button:active:not(:disabled):where(:not([aria-disabled="true"])), .dc-root .dc-button:active:not([aria-disabled="true"]) { background: var(--dc-blue-soft); border-color: var(--dc-blue); }
 .dc-root button:disabled, .dc-root .dc-button[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .dc-root :focus-visible { outline: var(--dc-focus-width) solid var(--dc-blue); outline-offset: var(--dc-space-half); }
 .dc-root input:not([type="checkbox"]), .dc-root select, .dc-root textarea {

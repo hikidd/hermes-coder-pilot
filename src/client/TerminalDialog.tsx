@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import type { Agent, Session, Workspace } from '../shared/contracts.ts'
 import { api, errorMessage } from './api.ts'
+import { ExternalUrlContext } from './external-url.ts'
 import { useCoderTheme } from './CoderTheme.tsx'
 import { TERMINAL_THEMES } from './theme.ts'
 import { SessionTitle } from './SessionTitle.tsx'
@@ -12,6 +13,7 @@ import { WorkbenchIcon as Icon } from './WorkbenchIcon.tsx'
 interface Navigation { index: number; total: number; previous?: () => void; next?: () => void }
 export function TerminalDialog({ workspace, agent, session, readonly, start, onClose, navigation }: { workspace: Workspace; agent: Agent; session: Session; readonly: boolean; start: boolean; onClose: () => void; navigation?: Navigation }) {
   const { theme } = useCoderTheme()
+  const openExternal = useContext(ExternalUrlContext)
   const helpId = useId()
   const [helpOpen, setHelpOpen] = useState(false)
   const { refresh } = useSessionSnapshot(workspace.id, agent.id, true)
@@ -26,7 +28,15 @@ export function TerminalDialog({ workspace, agent, session, readonly, start, onC
     const dialog = dialogRef.current!; const focus = document.activeElement as HTMLElement | null; dialog.showModal()
     const styles = getComputedStyle(dialog)
     const mono = styles.getPropertyValue('--dc-font-mono').trim() || 'monospace'
-    const terminal = new Terminal({ cursorBlink: true, scrollback: 1500, convertEol: false, disableStdin: true, fontFamily: mono, fontSize: 14, logLevel: 'off', theme: TERMINAL_THEMES[theme], allowProposedApi: false, allowTransparency: false })
+    const terminal = new Terminal({ cursorBlink: true, scrollback: 1500, convertEol: false, disableStdin: true, fontFamily: mono, fontSize: 14, logLevel: 'off', theme: TERMINAL_THEMES[theme], allowProposedApi: false, allowTransparency: false,
+      linkHandler: {
+        // 保留 xterm 对终端输出链接的 HTTP(S) 限制和原有确认提示。
+        allowNonHttpProtocols: false,
+        activate: (_event, url) => {
+          if (window.confirm(`Do you want to navigate to ${url}?\n\nWARNING: This link could potentially be dangerous`)) void openExternal(url)
+        },
+      },
+    })
     terminalRef.current = terminal
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(containerRef.current!); fit.fit()
     let active = true; let currentWritable = false; let currentConnected = false; let lock = false; let resizeFrame = 0
@@ -71,7 +81,7 @@ export function TerminalDialog({ workspace, agent, session, readonly, start, onC
       clientRef.current = client; void client.read()
     }).catch(error => { if (active) { setMessage(errorMessage(error)); setFailed(true) } })
     return () => { active = false; mounted.current = false; cancelAnimationFrame(resizeFrame); observer.disconnect(); resize.dispose(); input.dispose(); clientRef.current?.close(); clientRef.current = undefined; terminalRef.current = undefined; terminal.dispose(); dialog.close(); focus?.focus() }
-  }, [])
+  }, [openExternal])
   useEffect(() => { if (terminalRef.current) terminalRef.current.options.theme = TERMINAL_THEMES[theme] }, [theme])
   useEffect(() => {
     const dialog = confirmation.current!

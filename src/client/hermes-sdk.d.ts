@@ -14,6 +14,7 @@ declare module '@hermes/plugin-sdk' {
     register: (contribution: PluginContribution) => () => void
     registerMany: (contributions: PluginContribution[]) => () => void
     rest: <T>(path: string, options?: PluginRestOptions) => Promise<T>
+    os?: { openExternal?: (url: string) => Promise<boolean> }
     onDispose: (cleanup: () => void) => void
   }
   export interface HermesPlugin { id: string; name?: string; defaultEnabled?: boolean; register: (ctx: PluginContext) => void }
