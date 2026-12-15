@@ -1,0 +1,11 @@
+{
+  "name": "coder-pilot",
+  "version": "2.0.0",
+  "description": "在 Hermes 中向 Coder 工作区派发开发任务，并接收执行结果。",
+  "type": "module",
+  "license": "Apache-2.0 AND MIT",
+  "repository": "github:hikidd/hermes-coder-pilot",
+  "engines": {
+    "node": ">=24.9.0"
+  }
+}

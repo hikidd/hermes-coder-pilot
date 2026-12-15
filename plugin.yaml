@@ -1,0 +1,22 @@
+manifest_version: 2
+api_version: 1
+name: coder-pilot
+version: 2.0.0
+label: CoderPilot
+description: 在 Hermes 中向 Coder 工作区派发开发任务，并接收执行结果。
+license: Apache-2.0 AND MIT
+homepage: https://github.com/hikidd/hermes-coder-pilot
+provides_tools:
+  - coder_list_workspaces
+  - coder_list_sessions
+  - coder_start_session
+  - coder_read_output
+  - coder_send_task
+  - coder_interrupt
+  - coder_send_keys
+  - coder_stop_session
+  - coder_upload_file
+  - coder_download_file
+optional_env:
+  - HERMES_CODER_NODE
+  - HERMES_CODER_TERMINAL_CONFIG
