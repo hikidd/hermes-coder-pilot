@@ -3,6 +3,9 @@ import type { AuthState } from '../shared/contracts.ts'
 import { api, errorMessage } from './api.ts'
 import { ExternalUrlContext } from './external-url.ts'
 import { WorkbenchIcon as Icon } from './WorkbenchIcon.tsx'
+
+declare const __HERMES_CODER_VERSION__: string
+
 export function LoginForm({ onLogin, restoreError }: { onLogin: (state: AuthState) => void; restoreError?: string }) {
   const openExternal = useContext(ExternalUrlContext)
   const [url, setUrl] = useState(''); const [token, setToken] = useState(''); const [remember, setRemember] = useState(false)
@@ -24,5 +27,6 @@ export function LoginForm({ onLogin, restoreError }: { onLogin: (state: AuthStat
       <p className="dc-small dc-muted">默认只保存在后端内存。勾选后保存到 Hermes 插件私有文件，并非系统加密保险库。</p>
       {error && <div className="dc-error" role="alert">{error}</div>}
       <button className="dc-primary" disabled={busy} type="submit">{busy ? '正在验证…' : '连接工作区'} <span>→</span></button>
+      <p className="dc-small dc-muted">插件版本 v{__HERMES_CODER_VERSION__}</p>
     </form><p className="dc-small dc-muted">不需要先运行 coder login · 不会把 Token 发送给模型</p></div>
 }
