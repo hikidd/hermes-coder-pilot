@@ -1,11 +1,13 @@
-"""Hermes 与私有 Node 核心之间的 Linux 连接层。"""
+"""Hermes 与私有 Node 核心之间的连接层。"""
 from __future__ import annotations
 
 import atexit
 import asyncio
 from contextlib import contextmanager
+import csv
 from dataclasses import dataclass
-import fcntl
+import errno
+from functools import cache
 import hashlib
 import http.client
 import json
@@ -28,6 +30,12 @@ from typing import AsyncIterator
 import anyio
 import httpcore
 import httpx
+
+IS_WINDOWS = os.name == "nt"
+if IS_WINDOWS:
+    import msvcrt
+else:
+    import fcntl
 
 PLUGIN_ID = "coder-pilot"
 PROTOCOL = 1
@@ -69,6 +77,17 @@ def _private_dir(path: Path) -> None:
 
 
 def _private_file(path: Path, flags: int) -> int:
+    if IS_WINDOWS:
+        # Windows 文件位于已校验 ACL 的目录；拒绝符号链接及其他重解析点。
+        try:
+            _windows_entry(path, stat.S_ISREG)
+        except FileNotFoundError:
+            pass
+        fd = os.open(path, flags | os.O_BINARY, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise BridgeError("runtime_permissions", "插件运行文件类型不正确。")
+        return fd
     fd = os.open(path, flags | os.O_NOFOLLOW, 0o600)
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
@@ -87,6 +106,8 @@ def _atomic_json(path: Path, value: dict) -> None:
     fd, name = tempfile.mkstemp(prefix=".runtime-", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
+            if IS_WINDOWS:
+                _windows_command("icacls.exe", name, "/grant:r", f"*{_windows_sid()}:(F)", "/inheritance:r")
             json.dump(value, output)
             output.flush()
             os.fsync(output.fileno())
@@ -96,12 +117,95 @@ def _atomic_json(path: Path, value: dict) -> None:
             os.unlink(name)
 
 
+@cache
+def _windows_psutil():
+    try:
+        import psutil
+    except ImportError:
+        raise BridgeError("runtime_dependency", "Windows 桥接需要在 Hermes 网关的 Python 环境中安装 psutil。") from None
+    return psutil
+
+
+def _windows_command(program: str, *args: str, env: dict | None = None) -> str:
+    system_root = Path(os.environ.get("SystemRoot", ""))
+    if not system_root.is_absolute():
+        raise BridgeError("runtime_permissions", "无法确认 Windows 系统目录。")
+    try:
+        return subprocess.run([str(system_root / "System32" / program), *args], env=env,
+                              capture_output=True, text=True, errors="replace", check=True, timeout=10,
+                              creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise BridgeError("runtime_permissions", "无法确认或设置 Windows 插件运行目录的访问权限。") from None
+
+
+@cache
+def _windows_sid() -> str:
+    rows = list(csv.reader(_windows_command("whoami.exe", "/user", "/fo", "csv", "/nh").splitlines()))
+    if len(rows) != 1 or len(rows[0]) != 2 or not re.fullmatch(r"S-1-(?:[0-9]+-)*[0-9]+", rows[0][1]):
+        raise BridgeError("runtime_permissions", "无法确认当前 Windows 用户的 SID。")
+    return rows[0][1]
+
+
+def _windows_entry(path: Path, expected_type):
+    info = path.lstat()
+    if not expected_type(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise BridgeError("runtime_permissions", "插件运行路径类型不正确或经过 Windows 重解析点。")
+    return info
+
+
+def _windows_private_dir(path: Path) -> None:
+    # 在创建目录时一并设置受保护的 DACL，文件在首次写入前就只允许当前用户访问。
+    _windows_command("WindowsPowerShell/v1.0/powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
+$ErrorActionPreference = 'Stop'
+$path = $env:CODER_PILOT_ACL_PATH
+$sid = [System.Security.Principal.SecurityIdentifier]::new($env:CODER_PILOT_ACL_SID)
+$wanted = [System.Security.AccessControl.DirectorySecurity]::new()
+$wanted.SetAccessRuleProtection($true, $false)
+$wanted.SetOwner($sid)
+$wanted.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+    $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+$directory = [System.IO.Directory]::CreateDirectory($path, $wanted)
+if ($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Reparse point' }
+$actual = $directory.GetAccessControl()
+$rules = @($actual.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+if ($actual.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid -or
+    !$actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $sid -or
+    $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl' -or
+    $rules[0].InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or $rules[0].PropagationFlags -ne 'None') {
+    throw 'Unexpected directory ACL'
+}
+""", env={**os.environ, "CODER_PILOT_ACL_PATH": str(path), "CODER_PILOT_ACL_SID": _windows_sid()})
+
+
+def _node_executable() -> str | None:
+    node = os.environ.get("HERMES_CODER_NODE") or shutil.which("node")
+    return shutil.which(node) if IS_WINDOWS and node else node
+
+
+def _check_node_version(node: str | None) -> None:
+    if not node:
+        raise BridgeError("node_runtime", "未找到 Node，请配置 HERMES_CODER_NODE（要求 >=24.9.0）。")
+    try:
+        version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+        match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
+        if not match or tuple(map(int, match.groups())) < (24, 9, 0):
+            raise ValueError("node version")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise BridgeError("node_runtime", "插件要求 Node >=24.9.0；请配置正确的 HERMES_CODER_NODE。") from None
+
+
 def _process_stat(proc: Path) -> tuple[str, str]:
     fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
     return fields[0], fields[19]
 
 
 def _process_start(pid: int) -> str | None:
+    if IS_WINDOWS:
+        psutil = _windows_psutil()
+        try:
+            return str(int(psutil.Process(pid).create_time()))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return None
     try:
         proc = Path(f"/proc/{pid}")
         if proc.stat().st_uid != os.getuid():
@@ -113,6 +217,14 @@ def _process_start(pid: int) -> str | None:
 
 
 def _recorded_process_exited(value: dict) -> bool:
+    if IS_WINDOWS:
+        psutil = _windows_psutil()
+        try:
+            return str(int(psutil.Process(value["pid"]).create_time())) != value["start"]
+        except psutil.NoSuchProcess:
+            return True
+        except psutil.AccessDenied:
+            return False
     try:
         state, start = _process_stat(Path(f"/proc/{value['pid']}"))
         return state in ("Z", "X") or start != str(value["start"])
@@ -134,13 +246,22 @@ def _live_clients(clients: dict) -> dict:
     return alive
 
 
-class Runtime:
-    def __init__(self, home: Path, root: Path = ROOT):
+class _RuntimeBase:
+    def __init__(self, home: Path, root: Path):
         self.home, self.root = home.resolve(), root.resolve()
         self.directory = self.home / "plugin-data" / PLUGIN_ID
         self.host = self.root / "lib" / "host.mjs"
         self.metadata = self.directory / "daemon.json"
         self.lock_path = self.directory / "daemon.lock"
+        self.client_key = f"{os.getpid()}:{_process_start(os.getpid())}:{secrets.token_hex(8)}"
+        self.registered = False
+        self.child: subprocess.Popen | None = None
+        self.lock = threading.RLock()
+
+
+class Runtime(_RuntimeBase):
+    def __init__(self, home: Path, root: Path = ROOT):
+        super().__init__(home, root)
         name = hashlib.sha256(str(self.directory).encode()).hexdigest()[:24]
         self.socket_name = f"{name}.sock"
         self.socket_root = self.directory / "run"
@@ -149,11 +270,7 @@ class Runtime:
         self.socket = self.socket_root / self.socket_name
         # 进程临时目录只用于校验旧版记录。
         self.legacy_socket_root = Path(tempfile.gettempdir()) / f"coder-pilot-{os.getuid()}"
-        self.client_key = f"{os.getpid()}:{_process_start(os.getpid())}:{secrets.token_hex(8)}"
         self.borrowed = False
-        self.registered = False
-        self.child: subprocess.Popen | None = None
-        self.lock = threading.RLock()
 
     @contextmanager
     def locked(self):
@@ -480,15 +597,7 @@ class Runtime:
                 if not recovered and (legacy or probe_error is not None):
                     raise probe_error or refusal
             self._remove_stale_socket(None if legacy else value)
-            if not node:
-                raise BridgeError("node_runtime", "未找到 Node，请配置 HERMES_CODER_NODE（要求 >=24.9.0）。")
-            try:
-                version = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
-                match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
-                if not match or tuple(map(int, match.groups())) < (24, 9, 0):
-                    raise ValueError("node version")
-            except (OSError, subprocess.SubprocessError, ValueError):
-                raise BridgeError("node_runtime", "插件要求 Node >=24.9.0；请配置正确的 HERMES_CODER_NODE。") from None
+            _check_node_version(node)
             secret = secrets.token_hex(32)
             env = {**os.environ, "HERMES_CODER_SOCKET": str(self.socket),
                    "HERMES_CODER_BRIDGE_SECRET": secret,
@@ -583,15 +692,262 @@ class Runtime:
                 self.metadata.unlink(missing_ok=True)
 
 
-_runtimes: dict[tuple[str, str], Runtime] = {}
+LOOPBACK = "127.0.0.1"
+
+
+class _WindowsRuntime(_RuntimeBase):
+    def __init__(self, home: Path, root: Path):
+        self.psutil = _windows_psutil()
+        super().__init__(home, root)
+        self.port_file = self.directory / "daemon.port"
+        self.checked_directory = None
+
+    @contextmanager
+    def locked(self):
+        self.directory.parent.mkdir(parents=True, exist_ok=True)
+        _windows_entry(self.directory.parent, stat.S_ISDIR)
+        try:
+            info = _windows_entry(self.directory, stat.S_ISDIR)
+        except FileNotFoundError:
+            info = None
+        if info is None or self.checked_directory is None or not os.path.samestat(info, self.checked_directory):
+            _windows_private_dir(self.directory)
+            self.checked_directory = _windows_entry(self.directory, stat.S_ISDIR)
+        fd = _private_file(self.lock_path, os.O_CREAT | os.O_RDWR)
+        try:
+            deadline = time.monotonic() + 45
+            # msvcrt 可锁定超过 EOF 的范围。锁的位置始终为第一个字节。
+            while True:
+                os.lseek(fd, 0, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EDEADLK) or time.monotonic() >= deadline:
+                        raise BridgeError("runtime_unavailable", "无法获取 Windows 插件运行锁。") from None
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        finally:
+            os.close(fd)
+
+    def read_metadata(self) -> dict | None:
+        try:
+            with os.fdopen(_private_file(self.metadata, os.O_RDONLY), encoding="utf-8") as source:
+                value = json.load(source)
+            if (not isinstance(value, dict) or type(value.get("pid")) is not int or value["pid"] <= 0
+                    or not isinstance(value.get("start"), str) or not re.fullmatch(r"[0-9]+", value["start"])
+                    or any(not re.fullmatch(r"[a-f0-9]{64}", str(value.get(key, "")))
+                           for key in ("secret", "fingerprint", "host_sha256"))
+                    or not isinstance(value.get("clients"), dict) or value.get("protocol") != PROTOCOL
+                    or "port" not in value or (value["port"] is not None
+                    and (type(value["port"]) is not int or not 1 <= value["port"] <= 65535))):
+                raise ValueError("metadata")
+            return value
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, BridgeError):
+            raise BridgeError("runtime_conflict", "Windows 插件运行记录不可用；已保留现有记录。") from None
+
+    def read_port(self) -> int | None:
+        try:
+            with os.fdopen(_private_file(self.port_file, os.O_RDONLY), "rb") as source:
+                raw = source.read(8)
+        except FileNotFoundError:
+            return None
+        if not re.fullmatch(rb"[0-9]{1,5}\r?\n?", raw) or not 1 <= int(raw) <= 65535:
+            raise BridgeError("runtime_conflict", "Windows 私有核心端口文件内容无效。")
+        return int(raw)
+
+    def _host_process(self, value: dict):
+        node = _node_executable()
+        try:
+            process = self.psutil.Process(value["pid"])
+            if (node and str(int(process.create_time())) == value["start"]
+                    and process.username().casefold() == self.psutil.Process().username().casefold()
+                    and os.path.samefile(process.exe(), node)):
+                args = process.cmdline()
+                if len(args) == 2:
+                    host = Path(args[1])
+                    if (host.is_absolute() and host.name == "host.mjs" and host.parent.name == "lib"
+                            and hashlib.sha256(host.read_bytes()).hexdigest() == value["host_sha256"]
+                            and process.is_running()):
+                        return process
+        except (OSError, ValueError, self.psutil.Error):
+            pass
+        raise BridgeError("runtime_conflict", "Windows 私有核心进程身份无法确认；已保留现有服务。")
+
+    def _verify_port_owner(self, process, port: int, peer=None) -> None:
+        remote = peer.getsockname() if peer is not None else ()
+        status = self.psutil.CONN_ESTABLISHED if peer is not None else self.psutil.CONN_LISTEN
+        try:
+            if (any(conn.laddr == (LOOPBACK, port) and conn.raddr == remote and conn.status == status
+                    for conn in process.net_connections(kind="tcp4")) and process.is_running()):
+                return
+        except self.psutil.Error:
+            pass
+        raise BridgeError("runtime_conflict", "Windows 私有核心端口与进程身份不匹配；已保留现有服务。")
+
+    def probe(self, value: dict) -> bool:
+        port = value["port"]
+        if port is None or self.read_port() != port:
+            return False
+        process = self._host_process(value)
+        try:
+            with socket.create_connection((LOOPBACK, port), timeout=1.0) as peer:
+                # 发送 Bearer 前检查已建立连接的服务端 PID，而非只检查监听表。
+                self._verify_port_owner(process, port, peer)
+                connection = http.client.HTTPConnection(LOOPBACK, port, timeout=1.0)
+                connection.sock = peer
+                connection.request("GET", "/health", headers={"Authorization": f"Bearer {value['secret']}"})
+                response = connection.getresponse()
+                data = json.loads(response.read(MAX_RESPONSE + 1))
+                if (response.status != 200 or data.get("ready") is not True
+                        or data.get("pid") != value["pid"] or data.get("protocol") != PROTOCOL
+                        or self.read_port() != port):
+                    raise BridgeError("runtime_conflict", "Windows 私有核心未通过服务身份校验。")
+                self._verify_port_owner(process, port)
+                return True
+        except ConnectionRefusedError:
+            return False
+        except (OSError, http.client.HTTPException, ValueError, AttributeError):
+            raise BridgeError("runtime_unavailable", "Windows 私有核心未正常响应；不会自动重发输入。") from None
+
+    def _forget(self) -> None:
+        self.port_file.unlink(missing_ok=True)
+        self.metadata.unlink(missing_ok=True)
+
+    def _terminate(self, value: dict) -> None:
+        process = self._host_process(value)
+        self._verify_port_owner(process, value["port"])
+        try:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except self.psutil.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        except self.psutil.NoSuchProcess:
+            pass
+        except self.psutil.Error:
+            raise BridgeError("runtime_unavailable", "无法结束已验证的 Windows 私有核心进程。") from None
+        if self.child is not None and self.child.pid == process.pid:
+            self.child.poll()
+        self._forget()
+
+    def ensure(self) -> dict:
+        with self.lock, self.locked():
+            if not self.host.is_file():
+                raise BridgeError("build_missing", "Node 核心产物缺失，请先构建或安装完整的 coder-pilot 包。")
+            config = os.environ.get("HERMES_CODER_TERMINAL_CONFIG", "")
+            content = self.host.read_bytes()
+            fingerprint = hashlib.sha256(content + b"\0" + config.encode()).hexdigest()
+            value = self.read_metadata()
+            if value is not None and _recorded_process_exited(value):
+                self._forget()
+                value = None
+            if value is not None:
+                # Hermes 异常退出可能留下尚未补全端口的记录。
+                if value["port"] is None:
+                    value["port"] = self.read_port()
+                try:
+                    ready = self.probe(value)
+                except BridgeError as error:
+                    if error.code != "runtime_unavailable" or _live_clients(value["clients"]):
+                        raise
+                    ready = False
+                if ready:
+                    if value["fingerprint"] != fingerprint:
+                        raise BridgeError("runtime_version", "核心产物已更新；请先结束旧插件进程再重载。")
+                    clients = _live_clients(value["clients"])
+                    clients[self.client_key] = True
+                    if clients != value["clients"] or not self.registered:
+                        value["clients"] = clients
+                        _atomic_json(self.metadata, value)
+                    self.registered = True
+                    return value
+                if _live_clients(value["clients"]) or value["port"] is None or self.read_port() != value["port"]:
+                    raise BridgeError("runtime_unavailable", "已记录的 Windows 私有核心未就绪；已保留现有服务。")
+                self._terminate(value)
+            if self.read_port() is not None:
+                raise BridgeError("runtime_conflict", "Windows 端口文件缺少对应的进程记录；已保留现有文件。")
+            return self._start(fingerprint, hashlib.sha256(content).hexdigest())
+
+    def _start(self, fingerprint: str, host_sha256: str) -> dict:
+        node = _node_executable()
+        _check_node_version(node)
+        secret = secrets.token_hex(32)
+        env = {**os.environ, "HERMES_CODER_BRIDGE_SECRET": secret,
+               "HERMES_CODER_STATE_DIR": str(self.directory / "contexts"), "HERMES_CODER_USER_SID": _windows_sid()}
+        log_fd = _private_file(self.directory / "host.log", os.O_CREAT | os.O_WRONLY | os.O_APPEND)
+        try:
+            child = self.child = subprocess.Popen([node, str(self.host)], cwd=self.root, env=env,
+                                                  stdin=subprocess.DEVNULL, stdout=log_fd, stderr=log_fd,
+                                                  creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        except OSError:
+            raise BridgeError("runtime_start", "无法启动 Windows 私有核心；请检查 Node 路径及插件目录权限。") from None
+        finally:
+            os.close(log_fd)
+        try:
+            start = _process_start(child.pid)
+            if start is None:
+                raise BridgeError("runtime_start", "无法确认 Windows 私有核心启动时间。")
+            value = {"pid": child.pid, "start": start, "secret": secret, "port": None, "protocol": PROTOCOL,
+                     "fingerprint": fingerprint, "host_sha256": host_sha256, "clients": {self.client_key: True}}
+            _atomic_json(self.metadata, value)
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and child.poll() is None:
+                value["port"] = self.read_port()
+                if value["port"] is not None and self.probe(value):
+                    _atomic_json(self.metadata, value)
+                    self.registered = True
+                    return value
+                time.sleep(0.05)
+            raise BridgeError("runtime_start", "Windows 私有核心退出或就绪超时；请检查插件私有 host.log。")
+        except BaseException:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=3)
+            self._forget()
+            raise
+
+    def close(self) -> None:
+        if not self.registered or not self.directory.exists():
+            return
+        with self.lock, self.locked():
+            value = self.read_metadata()
+            if not value or self.client_key not in value["clients"]:
+                return
+            if _recorded_process_exited(value):
+                self._forget()
+            else:
+                if not self.probe(value):
+                    return
+                value["clients"] = _live_clients(value["clients"])
+                value["clients"].pop(self.client_key, None)
+                if value["clients"]:
+                    _atomic_json(self.metadata, value)
+                else:
+                    self._terminate(value)
+            self.registered = False
+
+
+_runtimes: dict[tuple[str, str], Runtime | _WindowsRuntime] = {}
 _runtimes_lock = threading.RLock()
 
 
-def runtime(home: Path, root: Path = ROOT) -> Runtime:
+def runtime(home: Path, root: Path = ROOT) -> Runtime | _WindowsRuntime:
     key = (str(home.resolve()), str(root.resolve()))
     with _runtimes_lock:
         if key not in _runtimes:
-            _runtimes[key] = Runtime(home, root)
+            _runtimes[key] = (_WindowsRuntime if IS_WINDOWS else Runtime)(home, root)
         return _runtimes[key]
 
 
@@ -669,10 +1025,15 @@ async def open_response(scope: Scope, method: str, path: str, body: bytes = b"",
         headers["X-Coder-Pilot-Owner"] = scope.owner
     if method == "POST":
         headers["Content-Type"] = "application/json"
-    client = httpx.AsyncClient(transport=_verified_transport(instance, value),
-                               timeout=httpx.Timeout(60, read=read_timeout))
+    if IS_WINDOWS:
+        transport = httpx.AsyncHTTPTransport(trust_env=False)
+        origin = f"http://{LOOPBACK}:{value['port']}"
+    else:
+        transport = _verified_transport(instance, value)
+        origin = "http://localhost"
+    client = httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(60, read=read_timeout))
     try:
-        url = "http://localhost" + path + ("?" + query if query else "")
+        url = origin + path + ("?" + query if query else "")
         request = client.build_request(method, url, content=body or None, headers=headers)
         response = await client.send(request, stream=True)
         return client, response

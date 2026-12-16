@@ -1,10 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { timingSafeEqual } from 'node:crypto'
-import { chmod, lstat, mkdir, unlink } from 'node:fs/promises'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { chmod, lstat, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { closeSync, constants, openSync } from 'node:fs'
-import { basename, dirname, isAbsolute } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { once } from 'node:events'
+import { promisify } from 'node:util'
 import { createContext } from '../index.ts'
 import { FILE_TOOL_NAMES, TOOL_DEFINITIONS, executeTool } from './tools.ts'
 import { ROUTES } from '../shared/contracts.ts'
@@ -58,8 +60,13 @@ function readBody(request: IncomingMessage, signal: AbortSignal): Promise<Buffer
   })
 }
 
+function validateOptions(options: Options): void {
+  const validEndpoint = process.platform === 'win32' ? /^[a-f0-9]{64}$/.test(options.secret) : isAbsolute(options.socket)
+  if (!validEndpoint || !isAbsolute(options.stateDir) || !options.secret || options.secret.length > 4096) throw new Error('Invalid sidecar configuration')
+}
+
 export function createBridge(options: Options) {
-  if (!isAbsolute(options.socket) || !isAbsolute(options.stateDir) || !options.secret || options.secret.length > 4096) throw new Error('Invalid sidecar configuration')
+  validateOptions(options)
   const terminalConfig = parseTerminalConfig(JSON.stringify(options.terminalConfig ?? {}))
   const entries = new Map<string, Entry>()
   const cleanupIdle = () => {
@@ -152,12 +159,56 @@ export function createBridge(options: Options) {
   return { server, dispose() { closing = true; clearInterval(timer); for (const entry of entries.values()) entry.context.dispose(); entries.clear(); server.closeAllConnections(); server.close() } }
 }
 
+async function startWindowsBridge(options: Options) {
+  const sid = process.env.HERMES_CODER_USER_SID ?? ''
+  const systemRoot = process.env.SystemRoot ?? ''
+  if (!/^S-1-(?:\d+-)*\d+$/i.test(sid) || !isAbsolute(systemRoot)) throw new Error('Invalid Windows runtime configuration')
+  const portFile = join(dirname(options.stateDir), 'daemon.port')
+  const temporary = `${portFile}.${randomUUID()}.tmp`
+  const bridge = createBridge(options)
+  let stopping: Promise<void> | undefined
+  const closeServer = async () => {
+    const closed = once(bridge.server, 'close')
+    bridge.dispose()
+    await closed
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      bridge.server.once('error', reject)
+      bridge.server.listen(0, '127.0.0.1', () => {
+        bridge.server.off('error', reject)
+        resolve()
+      })
+    })
+    const address = bridge.server.address()
+    if (!address || typeof address === 'string') throw new Error('Invalid loopback address')
+    await writeFile(temporary, `${address.port}\n`, { flag: 'wx' })
+    await promisify(execFile)(join(systemRoot, 'System32', 'icacls.exe'), [temporary, '/grant:r', `*${sid}:(F)`, '/inheritance:r'], { windowsHide: true, timeout: 5000 })
+    await rename(temporary, portFile)
+  } catch (error) {
+    await closeServer()
+    await unlink(temporary).catch(() => {})
+    throw error
+  }
+  const stop = () => stopping ??= (async () => {
+    try {
+      await unlink(portFile)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    } finally {
+      await closeServer()
+    }
+  })()
+  return { ...bridge, stop }
+}
+
 export async function startBridge(options: Options) {
-  if (!isAbsolute(options.socket) || !isAbsolute(options.stateDir) || !options.secret || options.secret.length > 4096) throw new Error('Invalid sidecar configuration')
+  validateOptions(options)
   parseTerminalConfig(JSON.stringify(options.terminalConfig ?? {}))
   await mkdir(options.stateDir, { recursive: true, mode: 0o700 })
   const directory = await lstat(options.stateDir)
   if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error('Invalid state directory')
+  if (process.platform === 'win32') return startWindowsBridge(options)
   await chmod(options.stateDir, 0o700)
   try { await lstat(options.socket); throw new Error('Socket path already exists') } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
   // libuv 会在关闭管道时无条件 unlink 绑定路径。使用目录 fd 绑定，关闭 fd 后
@@ -198,9 +249,10 @@ export async function startBridge(options: Options) {
 
 async function main() {
   const bridge = await startBridge({ socket: process.env.HERMES_CODER_SOCKET ?? '', secret: process.env.HERMES_CODER_BRIDGE_SECRET ?? '', stateDir: process.env.HERMES_CODER_STATE_DIR ?? '', terminalConfig: parseTerminalConfig(process.env.HERMES_CODER_TERMINAL_CONFIG) })
-  process.stdout.write(JSON.stringify({ ready: true, pid: process.pid, protocol: 1 }) + '\n')
   let stopping = false
   const stop = () => { if (stopping) return; stopping = true; void bridge.stop().then(() => { process.exitCode = 0 }, () => { process.exitCode = 1 }) }
   process.once('SIGTERM', stop); process.once('SIGINT', stop)
+  if (process.platform === 'win32') process.once('SIGBREAK', stop)
+  process.stdout.write(JSON.stringify({ ready: true, pid: process.pid, protocol: 1 }) + '\n')
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main().catch(() => { process.stderr.write('无法启动 coder-pilot sidecar。\n'); process.exitCode = 1 })

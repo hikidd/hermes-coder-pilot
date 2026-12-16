@@ -2,7 +2,7 @@
   "name": "coder-pilot",
   "label": "CoderPilot",
   "description": "在 Hermes 中向 Coder 工作区派发开发任务，并接收执行结果。",
-  "version": "2.0.4",
+  "version": "2.0.5",
   "icon": "Terminal",
   "tab": {
     "hidden": true
