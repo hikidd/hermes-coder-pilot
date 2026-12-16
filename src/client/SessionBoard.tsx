@@ -6,6 +6,7 @@ import { compareSessionPriority, sessionTitle, type SessionTitleMark } from './s
 import { TerminalDialog } from './TerminalDialog.tsx'
 import { WorkspaceList, statuses, type OpenWorkspace, type PreviewIssue } from './WorkspaceList.tsx'
 import { WorkbenchIcon as Icon } from './WorkbenchIcon.tsx'
+import { WorkspaceFolder } from './WorkspaceFolder.tsx'
 import { workspaceAttention } from './workbench.ts'
 import type { SessionSnapshot } from './session-store.ts'
 
@@ -83,13 +84,26 @@ export function SessionBoard(props: Props) {
   return <>
     {sources.map(source => <Source key={sourceKey(source.workspace, source.agent)} {...source} revision={revision} onSnapshot={onSnapshot} onFetched={onFetched}/>)}
     <section className="dc-session-board" aria-label="会话总览">
-      <div className="dc-board-metrics">{([
-        { key: 'all', title: '全部会话', icon: 'grid', value: counts.all },
-        { key: 'attention', title: '需要关注', icon: 'bell', value: counts.attention },
-        { key: 'busy', title: '正在处理', icon: 'activity', value: counts.busy },
-        { key: 'ready', title: '已就绪', icon: 'check', value: counts.ready },
-        { key: 'workspaces', title: '工作区', icon: 'folder', value: props.workspaceCount },
-      ] as const).map(metric => <button key={metric.key} className={`dc-board-metric dc-tone-${metric.key}`} aria-pressed={metric.key === 'workspaces' ? scene === 'workspaces' : scene === 'sessions' && view === metric.key} onClick={() => { if (metric.key === 'workspaces') setScene('workspaces'); else { setScene('sessions'); setView(metric.key) } }}><span><Icon name={metric.icon}/>{metric.title}</span><strong>{metric.value}<small>{metric.key === 'workspaces' ? '个工作区' : '个会话'}</small></strong></button>)}</div>
+      <div className="dc-board-metrics">
+        <div className="dc-session-metrics" role="group" aria-label="按会话状态筛选">
+          {([
+            { key: 'all', title: '全部会话', icon: 'grid' },
+            { key: 'attention', title: '需要关注', icon: 'bell' },
+            { key: 'busy', title: '正在处理', icon: 'activity' },
+            { key: 'ready', title: '已就绪', icon: 'check' },
+          ] as const).map(metric => <button key={metric.key} className={`dc-board-metric dc-tone-${metric.key}`}
+            aria-pressed={scene === 'sessions' && view === metric.key}
+            onClick={() => { setScene('sessions'); setView(metric.key) }}>
+            <span><Icon name={metric.icon}/>{metric.title}</span>
+            <strong>{counts[metric.key]}<small>个会话</small></strong>
+          </button>)}
+        </div>
+        <button className="dc-board-metric dc-tone-workspaces" aria-pressed={scene === 'workspaces'} onClick={() => setScene('workspaces')}>
+          <span>工作区<Icon name="right"/></span>
+          <strong>{props.workspaceCount}<small>个</small></strong>
+          <WorkspaceFolder/>
+        </button>
+      </div>
       <div className="dc-board-controls"><div className="dc-board-toolbar">
       <div className="dc-board-filters"><div className="dc-scope-badges" aria-label="工作区范围"><button aria-pressed={props.scope === 'mine'} onClick={() => props.onScope('mine')} title="自己创建及共享给我的工作区">我的工作区</button><button aria-pressed={props.scope === 'all'} onClick={() => props.onScope('all')}>全部可访问</button></div>{scene === 'sessions' ? <>
         <select aria-label="按模板筛选" value={template} onChange={event => setTemplate(event.target.value)}><option value="all">所有模板</option>{templates.map(name => <option key={name} value={name}>{name}</option>)}</select>

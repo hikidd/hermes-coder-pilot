@@ -7,11 +7,12 @@ async page => {
   const metadata = { a: makeGate(), b: makeGate() }, previews = { a: makeGate(), b: makeGate() }
   const auth = { authenticated: true, url: 'https://coder.fixture.invalid/isolated-workspace', user: { id: 'test-user' }, terminals: true, terminalTransport: 'snapshot' }
   const workspace = { id: 'workspace', name: 'terminal-lab', owner: 'fixture', template: 'linux', status: 'running', healthy: true, build: 1, agents: ['a', 'b'].map(id => ({ id, name: `Agent ${id}`, status: 'connected', os: 'linux' })) }
-  const routes = /\/api\/plugins\/coder-pilot\/(state|workspaces|sessions|previews)(?:\?|$)/
+  const routes = /\/api\/plugins\/coder-pilot\/(state|workspaces|workspace\/operation|sessions|previews)(?:\?|$)/
   let workspaceRequests = 0
   const intercept = async route => {
     const url = new URL(route.request().url()), action = url.pathname.split('/').at(-1), agent = url.searchParams.get('agentId')
     if (action === 'state') return route.fulfill({ json: auth })
+    if (action === 'operation') return route.fulfill({ json: {} })
     if (action === 'workspaces') {
       workspaceRequests++
       return route.fulfill({ json: { workspaces: [workspace], count: 1, limit: 10, offset: 0 } })
@@ -39,6 +40,15 @@ async page => {
     await card('a').getByText('输出 a', { exact: true }).waitFor()
     check(await page.getByRole('article').count() === 2, 'A 预览补齐且卡片未重复')
 
+    const filters = page.getByRole('group', { name: '按会话状态筛选' })
+    const all = filters.getByRole('button', { name: /^全部会话/ })
+    const attention = filters.getByRole('button', { name: /^需要关注/ })
+    check(await filters.getByRole('button').count() === 4 && await all.getAttribute('aria-pressed') === 'true', '四项会话筛选默认选中全部会话')
+    await attention.press('Enter')
+    check(await attention.getAttribute('aria-pressed') === 'true' && await page.getByRole('article').count() === 0, '键盘选中需要关注并筛选会话')
+    await all.click()
+    check(await page.getByRole('article').count() === 2, '切回全部会话恢复两张卡片')
+
     const refresh = page.getByRole('button', { name: '刷新', exact: true })
     check(await refresh.count() === 1 && await page.locator('.dc-board-sort-actions').getByRole('button', { name: '刷新', exact: true }).count() === 1, '会话视图只在排序旁显示刷新')
     for (const width of [1280, 800, 375, 320]) {
@@ -62,7 +72,9 @@ async page => {
       check(layout.layoutRight, `${width}px 卡片和列表控件靠右`)
       check(layout.headerLabels.join('|') === '选择界面主题|退出登录|自动刷新', `${width}px 插件顶栏只包含插件自己的控件`)
     }
-    await page.getByRole('button', { name: /^工作区/ }).click()
+    const workspaceButton = page.getByRole('button', { name: /^工作区/ })
+    await workspaceButton.click()
+    check(await workspaceButton.getAttribute('aria-pressed') === 'true' && await filters.locator('[aria-pressed="true"]').count() === 0, '独立工作区入口与会话筛选互斥选中')
     check(await refresh.count() === 1 && await page.locator('.dc-board-view-actions').getByRole('button', { name: '刷新', exact: true }).count() === 1, '工作区视图保留原刷新入口')
     check(await page.getByRole('button', { name: '列表视图', exact: true }).count() === 0, '工作区视图使用自己的控件')
     const reloaded = page.waitForResponse(response => /\/workspaces\?/.test(response.url()) && response.ok())
