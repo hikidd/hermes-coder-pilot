@@ -4,7 +4,7 @@
 
 1. 核对当前 Hermes profile，确认 `hermes plugins list` 中 `coder-pilot` 已启用。若旧 `hermes-coder` 或 `coder` 仍在同一个 profile，先禁用旧插件，避免同名工具冲突。
 2. 在 Hermes 的插件管理界面确认 CoderPilot 的桌面部分也处于启用状态，然后按宿主要求重载。后端插件启用不代表桌面插件已加载；不建议清空宿主的全局插件启用记录。
-3. 确认安装的是发行提交或发行归档，不是 `main` 的源码快照。安装目录中应同时有 `plugin.yaml`、`desktop/plugin.js` 和 `lib/host.mjs`。插件的页面路径是 `/coder-pilot`。
+3. 确认从默认 `main`、对应版本的标签或发行归档安装。安装目录中应同时有 `plugin.yaml`、`desktop/plugin.js` 和 `lib/host.mjs`。插件的页面路径是 `/coder-pilot`。
 4. 仍有问题时，可用发行包内的 `scripts/diagnose-desktop.py` 进行只读核对；先执行 `python3 -I scripts/diagnose-desktop.py --help` 查看参数。不要手工混用不同版本的前端和后端文件。
 
 ## 能打开页面但终端不可用

@@ -62,7 +62,7 @@ jobs:
         with:
           name: coder-pilot-package
           path: artifacts
-      - name: 发布经过验证的安装快照
+      - name: 将已验证产物提交到 main 并发布
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.sha }}
