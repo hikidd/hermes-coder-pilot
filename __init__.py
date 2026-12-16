@@ -10,7 +10,7 @@ from . import hermes_identity as identity
 
 TOOL_NAMES = frozenset({
     "coder_list_workspaces", "coder_list_sessions", "coder_start_session",
-    "coder_send_task", "coder_read_output", "coder_interrupt",
+    "coder_send_task", "coder_read_output", "coder_read_transcript", "coder_interrupt",
     "coder_send_keys", "coder_stop_session", "coder_upload_file", "coder_download_file",
 })
 

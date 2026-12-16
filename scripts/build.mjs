@@ -42,8 +42,8 @@ const definitions = spawnSync(process.execPath, ['--import', 'tsx', '--input-typ
 ], { cwd: fileURLToPath(root), encoding: 'utf8' })
 if (definitions.status !== 0) throw new Error(`工具定义生成失败：${definitions.stderr}`)
 const tools = JSON.parse(definitions.stdout)
-const expectedTools = ['coder_list_workspaces', 'coder_list_sessions', 'coder_start_session', 'coder_read_output', 'coder_send_task', 'coder_interrupt', 'coder_send_keys', 'coder_stop_session', 'coder_upload_file', 'coder_download_file']
-if (!Array.isArray(tools) || tools.length !== expectedTools.length || new Set(tools.map(tool => tool.name)).size !== expectedTools.length || expectedTools.some(name => !tools.some(tool => tool.name === name))) throw new Error('安装包必须包含完整的十个工具定义。')
+const expectedTools = ['coder_list_workspaces', 'coder_list_sessions', 'coder_start_session', 'coder_read_output', 'coder_read_transcript', 'coder_send_task', 'coder_interrupt', 'coder_send_keys', 'coder_stop_session', 'coder_upload_file', 'coder_download_file']
+if (!Array.isArray(tools) || tools.length !== expectedTools.length || new Set(tools.map(tool => tool.name)).size !== expectedTools.length || expectedTools.some(name => !tools.some(tool => tool.name === name))) throw new Error('安装包必须包含完整的 11 个工具定义。')
 await writeFile(new URL('lib/tool-definitions.json', root), JSON.stringify(tools, null, 2) + '\n')
 await writeFile(new URL('lib/build-info.json', root), JSON.stringify({
   name: manifest.name, version: manifest.version, node: manifest.engines.node,
@@ -51,4 +51,4 @@ await writeFile(new URL('lib/build-info.json', root), JSON.stringify({
   dshBaseline: 'e9c3422e89865ead16d794ba44304b3c7dfe0a90',
   hermesReference: '8c0fe7fe9af01ffbbdc718bc8e30e76e9a6e7316',
 }, null, 2) + '\n')
-console.log(`已构建 ${manifest.name} ${manifest.version}：Node 核心、共享 React 页面和十个工具定义。`)
+console.log(`已构建 ${manifest.name} ${manifest.version}：Node 核心、共享 React 页面和 11 个工具定义。`)

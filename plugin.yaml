@@ -1,7 +1,7 @@
 manifest_version: 2
 api_version: 1
 name: coder-pilot
-version: 2.0.6
+version: 2.0.7
 label: CoderPilot
 description: 在 Hermes 中向 Coder 工作区派发开发任务，并接收执行结果。
 license: Apache-2.0 AND MIT
@@ -11,6 +11,7 @@ provides_tools:
   - coder_list_sessions
   - coder_start_session
   - coder_read_output
+  - coder_read_transcript
   - coder_send_task
   - coder_interrupt
   - coder_send_keys

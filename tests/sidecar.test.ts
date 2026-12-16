@@ -41,7 +41,7 @@ test('私有 socket 认证、方法、上下文与 JSON 限制', async t => {
   assert.equal((await call(bridge.socket, ROUTES.login, { method: 'POST', body: '{}', type: 'text/plain' })).status, 415)
   assert.equal((await call(bridge.socket, ROUTES.login, { method: 'POST', body: 'x'.repeat(25 * 1024) })).status, 413)
   const defs = JSON.parse((await call(bridge.socket, '/internal/tool-definitions')).text)
-  assert.equal(defs.length, 10); assert(!JSON.stringify(defs).includes(secret))
+  assert.equal(defs.length, 11); assert(!JSON.stringify(defs).includes(secret))
   assert.equal((await call(bridge.socket, '/internal/tools/coder_list_workspaces', { method: 'POST', body: '{}' })).status, 403)
   const invalid = await call(bridge.socket, '/internal/tools/coder_list_workspaces', { method: 'POST', owner: 'conversation', body: '{"owner":"forged"}' })
   assert.equal(JSON.parse(invalid.text).error.code, 'invalid_args')

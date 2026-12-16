@@ -8,6 +8,7 @@ import { attachCommand, detachCommand, SessionDiscovery, type TerminalConfig } f
 import { TerminalOutput, type OutputView } from './terminal-output.ts'
 import { keyStroke, type KeyStroke, type TaskInputMode } from './terminal-input.ts'
 import { SessionPreviews } from './session-preview.ts'
+import { readSessionTranscript, type TranscriptOptions } from './session-transcript.ts'
 import { attachmentSocketCommand, parseAttachmentSocket, SessionSockets } from './session-sockets.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { killSessionCommand, parseKillSession, parseStopProbe, sameSession, stopMode, stopProbeCommand, type StopMode, type StopObservation } from './session-stop.ts'
@@ -31,6 +32,27 @@ export class TerminalBroker {
   readonly discovery: SessionDiscovery
   private previews: SessionPreviews
   private sockets: SessionSockets
+  private transcriptReads = 0
+  async readTranscript(target: Target, options: TranscriptOptions, signal: AbortSignal) {
+    this.enabled()
+    if (this.transcriptReads >= 4) throw new AppError('probe_limit', '正在读取其他会话记录，请稍后重试。', 429)
+    const login = this.auth.require()
+    const combined = AbortSignal.any([login.signal, signal])
+    ++this.transcriptReads
+    try {
+      const { agent } = await login.api.target(target.workspaceId, target.agentId, combined)
+      this.auth.assert(login)
+      if (agent.os !== 'linux') throw new AppError('unsupported_agent', '会话记录仅支持 Linux Agent。', 409)
+      const config = await this.sockets.resolve(login, target.agentId, true)
+      this.auth.assert(login)
+      const page = await readSessionTranscript(login, target, config, options, combined)
+      this.auth.assert(login)
+      if (combined.aborted) throw new AppError('cancelled', '读取已取消。', 409)
+      return { target, ...page }
+    } finally {
+      --this.transcriptReads
+    }
+  }
   async sessionPreviews(workspaceId: string, agentId: string, fresh = false, signal?: AbortSignal) {
     this.enabled(); const login = this.auth.require(); uuid(workspaceId); uuid(agentId)
     const { agent } = await login.api.target(workspaceId, agentId, signal ? AbortSignal.any([login.signal, signal]) : login.signal); this.auth.assert(login)

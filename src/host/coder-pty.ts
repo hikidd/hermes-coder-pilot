@@ -54,8 +54,8 @@ export class CoderPty {
 // Short control-plane commands need a raw stream, not screen's rendered terminal.
 // Coder >=2.21 supports backend_type; older/custom deployments may ignore it.
 // Interactive attachments intentionally retain the deployment's default backend.
-export async function runProbe(api: CoderApi, agentId: string, command: string, end: string, signal?: AbortSignal): Promise<string> {
-  let pty: CoderPty | undefined; let output = ''; let bytes = 0; let settled = false
+export async function runProbe(api: CoderApi, agentId: string, command: string, end: string, signal?: AbortSignal, input?: { ready: string; lines: readonly string[] }): Promise<string> {
+  let pty: CoderPty | undefined; let output = ''; let bytes = 0; let settled = false; let sent = false
   const decoder = new StringDecoder('utf8')
   const controller = new AbortController()
   return new Promise<string>((resolve, reject) => {
@@ -68,6 +68,19 @@ export async function runProbe(api: CoderApi, agentId: string, command: string, 
       error ? reject(error) : resolve(output)
     }
     const timer = setTimeout(() => finish(new AppError('probe_timeout', `会话元数据读取超时（${progress()}）。`, 504)), 12_000)
+    const sendInput = async () => {
+      const connection = pty
+      if (!input || !connection || settled || sent || !output.includes(input.ready)) return
+      sent = true
+      try {
+        for (const line of input.lines) {
+          if (settled) return
+          await connection.send({ data: line + '\n' })
+        }
+      } catch {
+        finish(new AppError('probe_failed', '远端读取程序未能接收输入。', 502))
+      }
+    }
     signal?.addEventListener('abort', cancelled, { once: true })
     if (signal?.aborted) { cancelled(); return }
     const reconnect = randomUUID()
@@ -76,8 +89,9 @@ export async function runProbe(api: CoderApi, agentId: string, command: string, 
       if (bytes > 64 * 1024) return finish(new AppError('probe_size', '会话元数据超出大小限制。', 502))
       output += decoder.write(data)
       if (output.includes(end)) finish()
+      else void sendInput()
     }, code => finish(new AppError('probe_closed', `读取会话元数据时连接断开（${progress()}；WebSocket ${code}）。`, 502)))
-      .then(value => { pty = value; if (settled) pty.close() })
+      .then(value => { pty = value; if (settled) pty.close(); else void sendInput() })
       .catch(error => finish(error instanceof AppError ? error : new AppError('probe_failed', '会话元数据读取失败。', 502)))
   })
 }

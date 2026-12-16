@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { TOOL_DEFINITIONS, executeTool } from '../src/host/tools.ts'
 import { controlContext, owner, signal, target } from './fixtures/control-context.ts'
 
-const expected = ['coder_list_workspaces', 'coder_list_sessions', 'coder_start_session', 'coder_read_output', 'coder_send_task', 'coder_interrupt', 'coder_send_keys', 'coder_stop_session', 'coder_upload_file', 'coder_download_file']
+const expected = ['coder_list_workspaces', 'coder_list_sessions', 'coder_start_session', 'coder_read_output', 'coder_read_transcript', 'coder_send_task', 'coder_interrupt', 'coder_send_keys', 'coder_stop_session', 'coder_upload_file', 'coder_download_file']
 
-test('Hermes 十工具共用登录、共享输入并保持调用者去重', async t => {
+test('Hermes 工具共用登录、共享输入并保持调用者去重', async t => {
   const c = await controlContext(); t.after(c.close)
   assert.deepEqual(TOOL_DEFINITIONS.map(tool => tool.name).sort(), [...expected].sort())
   const read = await executeTool(c.control, 'coder_read_output', target, owner, signal()) as { nextCursor: string; inputCursor: string; control: { hermesAllowed: boolean } }

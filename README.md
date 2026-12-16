@@ -34,8 +34,17 @@ hermes plugins enable coder-pilot
 
 - Coder 地址兼容 HTTP 和 HTTPS；公网或跨主机连接建议 HTTPS，HTTP 下 Token 和终端数据未加密。Token 默认只存在后端内存；选择「记住登录」后写到目标 profile 的私有文件，不是加密保险库。
 - 采用 Hermes 单机器 owner 模型，按可信 profile 隔离，不提供按网页账号划分的多租户存储。工具只接受可信的本机或桌面对话。终端页面与工具共用同一 profile 的 Coder 登录，关闭查看窗口不结束远端 tmux 会话。
-- 十个工具名保持兼容：`coder_list_workspaces`、`coder_list_sessions`、`coder_start_session`、`coder_read_output`、`coder_send_task`、`coder_interrupt`、`coder_send_keys`、`coder_stop_session`、`coder_upload_file`、`coder_download_file`。
+- 插件提供 11 个工具：`coder_list_workspaces`、`coder_list_sessions`、`coder_start_session`、`coder_read_transcript`、`coder_read_output`、`coder_send_task`、`coder_interrupt`、`coder_send_keys`、`coder_stop_session`、`coder_upload_file`、`coder_download_file`。
 - Hermes 发往 cc 的附件通过 `https://dump.kidd.one` 传输；上传免 key，受保护的下载链接有效期设为 15 分钟，下载时带 `Authorization: Bearer <密码>`。cc 默认把附件下载到 `/tmp/<原文件名>`。反向下载当前只支持免密服务 URL，写入 Hermes Host 的系统临时目录。插件单文件限制 20 MiB；链接过期不等于本地副本或服务端文件已清理。不要将无权外传的文件上传到文件服务。
+
+## 读取 cc 会话
+
+查看会话内容、长报告或任务结果时，优先使用 `coder_read_transcript`。`coder_read_output` 只用于判断当前终端交互状态，包括输入行、菜单、cursor 和 `inputReady`。
+
+- `coder_read_transcript` 接收 `workspaceId`、`agentId`、`slot`。它使用已有的 Coder 登录，通过短时 Coder PTY 核对当前 tmux 窗格与存活进程，然后只读该会话在 `~/.claude/projects/` 下的 JSONL。Agent 需要 Linux、tmux 和 `python3`。
+- 默认从最近 40 条记录开始按顺序返回角色和文本。`limit` 可设为 1～100，`maxBytes` 可设为 1024～32768，默认 16384 字节。指定 `offset: 0` 可从头读。后续传入返回的 `nextOffset`、`nextTextOffset` 和 `sessionId`，即可翻页或接着读同一条长记录。`nextOffset: null` 表示已读至本次可见末尾。
+- `totalCount` 统计当前快照中可读的 user、assistant、system 和 attachment 记录。`truncated` 表示本页未覆盖全部内容、工具结果被截短或有记录跳过。`skippedLines` 统计损坏、超长或尚未写完的行。工具调用只返回名称和简短参数，附件只标记记录，文本按不可信数据处理。
+- 单个 transcript 上限 128 MiB，单行上限 8 MiB。同槽位换会话后，带上页 `sessionId` 的续读会被拒绝，此时重新查询当前槽位。
 
 ## 开发与发布
 

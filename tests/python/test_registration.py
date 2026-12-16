@@ -39,10 +39,10 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         definitions = self.definitions
         ctx = Context()
         api._package_module.register(ctx)
-        self.assertEqual(len(ctx.registered), 10)
+        self.assertEqual(len(ctx.registered), 11)
         self.assertEqual(set(ctx.registered), {
             'coder_list_workspaces', 'coder_list_sessions', 'coder_start_session',
-            'coder_send_task', 'coder_read_output', 'coder_interrupt', 'coder_send_keys',
+            'coder_send_task', 'coder_read_output', 'coder_read_transcript', 'coder_interrupt', 'coder_send_keys',
             'coder_stop_session', 'coder_upload_file', 'coder_download_file',
         })
         self.assertEqual(set(ctx.registered), {item['name'] for item in definitions})

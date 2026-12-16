@@ -10,7 +10,7 @@ export const TEST_TOKEN = 'synthetic-test-token-not-a-credential'
 export function workspaceData(id = WORKSPACE, name = 'terminal-lab', status = 'running') {
   return { id, name, owner_name: 'demo-user', template_name: 'pure-ai', updated_at: '2026-11-11T02:00:00Z', health: { healthy: true }, latest_build: { status, build_number: 12, resources: [{ agents: [{ id: AGENT, name: 'main', status: status === 'running' ? 'connected' : 'disconnected', operating_system: 'linux', architecture: 'amd64', directory: '/home/coder/workspace', environment_variables: { DO_NOT_EXPOSE: 'private-agent-env' }, lifecycle_state: 'ready' }] }] } }
 }
-export async function startMock(options: { port?: number; realPty?: boolean; probeCloses?: number; initReadChunkBytes?: number; agentIds?: string[]; workspaces?: ReturnType<typeof workspaceData>[]; sharedWorkspaceIds?: string[]; groupSharedWorkspaceIds?: string[]; userFilter?: 'supported' | 'rejected' | 'owned'; sharedStatus?: number; tmuxSockets?: ('default' | 'claude')[]; exitBehavior?: 'exit' | 'ignore'; stopProbeFrames?: (nonce: string, slot: number) => readonly (string | Buffer)[]; probeFrames?: (nonce: string, agentId: string) => readonly (string | Buffer)[] } = {}) {
+export async function startMock(options: { port?: number; realPty?: boolean; ptyEnv?: NodeJS.ProcessEnv; probeCloses?: number; initReadChunkBytes?: number; agentIds?: string[]; workspaces?: ReturnType<typeof workspaceData>[]; sharedWorkspaceIds?: string[]; groupSharedWorkspaceIds?: string[]; userFilter?: 'supported' | 'rejected' | 'owned'; sharedStatus?: number; tmuxSockets?: ('default' | 'claude')[]; exitBehavior?: 'exit' | 'ignore'; stopProbeFrames?: (nonce: string, slot: number) => readonly (string | Buffer)[]; probeFrames?: (nonce: string, agentId: string) => readonly (string | Buffer)[] } = {}) {
   const messages: { data?: string; width?: number; height?: number }[] = []
   let probeCloses = options.probeCloses ?? 0
   const ptyRequests: { agentId: string; backendType: string | null }[] = []
@@ -64,7 +64,7 @@ export async function startMock(options: { port?: number; realPty?: boolean; pro
       if (!readInitOnce(packet, options.initReadChunkBytes)) { ws.close(1000); return }
     }
     if (options.realPty) {
-      const child = spawn('python3', ['-I', fileURLToPath(new URL('./pty_bridge.py', import.meta.url)), command], { stdio: ['pipe', 'pipe', 'ignore'] })
+      const child = spawn('python3', ['-I', fileURLToPath(new URL('./pty_bridge.py', import.meta.url)), command], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ...options.ptyEnv } })
       child.stdout.on('data', (data: Buffer) => { if (ws.readyState === ws.OPEN) ws.send(data) })
       child.on('error', () => ws.close()); child.on('close', () => { if (ws.readyState === ws.OPEN) ws.close() }) // Wait for stdout to drain, not merely process exit.
       child.stdin.on('error', () => {})

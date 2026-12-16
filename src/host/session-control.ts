@@ -5,6 +5,7 @@ import { keyStroke, taskInputMode, type KeyStroke, type TaskInputMode } from './
 import type { OutputView } from './terminal-output.ts'
 import type { Target, TerminalHandle, Slot } from '../shared/contracts.ts'
 import { stopMode, type StopObservation } from './session-stop.ts'
+import type { TranscriptOptions } from './session-transcript.ts'
 
 export interface Delivery {
   requestId: string; target: Target; delivery: 'not_sent' | 'sent' | 'unknown'
@@ -66,6 +67,12 @@ export class SessionControl {
     const handle = await this.lease(owner, target, signal)
     const page = await this.broker.readModel(handle.id, owner, cursor, maxBytes, waitMs, signal, view)
     return { target, ...page, observation: 'PTY 终端文字观察，不是结构化 CLI 状态或完成回执。普通任务优先使用 inputCursor；菜单使用 nextCursor 和 coder_send_keys。答案不明确时在 Hermes 聊天询问，再代为提交。目录信任仅限用户已授权的工作区与明确目录。' }
+  }
+  async readTranscript(target: Target, options: TranscriptOptions, signal: AbortSignal) {
+    const login = await this.login(signal)
+    const page = await this.broker.readTranscript(target, options, AbortSignal.any([login.signal, signal]))
+    this.auth.assert(login)
+    return page
   }
   async deliver(owner: string, target: Target, requestId: string, operation: 'task' | 'interrupt', task: string, cursor: string | undefined, signal: AbortSignal, mode: TaskInputMode = 'prompt'): Promise<Delivery> {
     if (operation !== 'task' && operation !== 'interrupt') throw new AppError('invalid_operation', '不支持的投递操作。')
