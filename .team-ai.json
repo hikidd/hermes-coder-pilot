@@ -21,7 +21,7 @@
     },
     "package": {
       "build": ["npm", "run", "pack:current"],
-      "check": ["python3", "-I", "scripts/verify-package.py", "artifacts/coder-pilot-2.0.8.tar.gz", "--node", "node"]
+      "check": ["python3", "-I", "scripts/verify-package.py", "artifacts/coder-pilot-2.0.9.tar.gz", "--node", "node"]
     }
   },
   "services": {
