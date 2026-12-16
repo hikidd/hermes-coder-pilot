@@ -189,7 +189,9 @@
 .dc-warning { background: var(--dc-warning-bg); color: var(--dc-warning-ink); border-color: var(--dc-warning-line); }
 .dc-error button { margin-left: var(--dc-space-1); }
 .dc-login { width: min(var(--dc-login-width), 100%); margin: var(--dc-space-6) var(--dc-space-4); padding-bottom: var(--dc-space-4); }
-.dc-login-icon { display: grid; place-items: center; width: var(--dc-space-6); height: var(--dc-space-6); margin-block: var(--dc-space-3); border: var(--dc-stroke) solid var(--dc-line); border-radius: var(--dc-radius); background: var(--dc-soft); color: var(--dc-blue); }
+.dc-login-heading { display: flex; align-items: center; gap: var(--dc-space-2); margin-block: var(--dc-space-3); }
+.dc-login-heading h1 { white-space: nowrap; }
+.dc-login-icon { display: grid; place-items: center; flex-shrink: 0; width: var(--dc-space-6); height: var(--dc-space-6); border: var(--dc-stroke) solid var(--dc-line); border-radius: var(--dc-radius); background: var(--dc-soft); color: var(--dc-blue); }
 .dc-login-icon .dc-wb-icon { width: var(--dc-icon-large); height: var(--dc-icon-large); }
 .dc-login > p { margin-top: var(--dc-space-2); }
 .dc-login-form { display: flex; flex-direction: column; gap: var(--dc-space-3); margin-top: var(--dc-space-4); }

@@ -1,6 +1,6 @@
 {
   "name": "coder-pilot",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "node": ">=24.9.0",
   "fileService": "https://dump.kidd.one",
   "dshBaseline": "e9c3422e89865ead16d794ba44304b3c7dfe0a90",
