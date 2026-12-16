@@ -1,11 +1,14 @@
 manifest_version: 2
 api_version: 1
 name: coder-pilot
-version: 2.0.2
+version: 2.0.3
 label: CoderPilot
 description: 在 Hermes 中向 Coder 工作区派发开发任务，并接收执行结果。
 license: Apache-2.0 AND MIT
 homepage: https://github.com/hikidd/hermes-coder-pilot
+# Hermes 的无人值守更新源，每次发布由 publish-release.sh 生成并作为发布资产上传。
+# artifacts.git 指向该次发行的安装提交，check-updates 和自动更新按其精确检出。
+update_url: https://github.com/hikidd/hermes-coder-pilot/releases/latest/download/feed.yml
 provides_tools:
   - coder_list_workspaces
   - coder_list_sessions

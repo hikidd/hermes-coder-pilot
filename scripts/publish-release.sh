@@ -17,6 +17,8 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/package"
 tar -xzf "$archive" -C "$scratch/package" --strip-components=1
+# 归档缺少 .gitignore，补上以忽略导入插件时生成的 __pycache__ 等文件，保持 Hermes 更新所需的干净检出。
+printf '__pycache__/\n*.py[cod]\n*.sock\n.env\n.env.*\n' > "$scratch/package/.gitignore"
 export GIT_INDEX_FILE="$scratch/index"
 git -C "$root" read-tree --empty
 git -C "$root" --work-tree="$scratch/package" add -f --all
@@ -36,4 +38,12 @@ export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EM
 commit=$(printf '发布 coder-pilot %s\n\n源码提交: %s\n' "$version" "$source_sha" | git -C "$root" commit-tree "$tree" "${parent_args[@]}")
 # 分支和新标签原子更新；非快进或已有标签都会失败。
 git -C "$root" push --atomic origin "$commit:$release_ref" "$commit:refs/tags/v$version"
-gh release create "v$version" "$archive" "$archive.sha256" --repo hikidd/hermes-coder-pilot --verify-tag --title "CoderPilot $version" --notes "源码提交：$source_sha；安装提交：$commit"
+feed="$scratch/feed.yml"
+feed_url='https://github.com/hikidd/hermes-coder-pilot/releases/latest/download/feed.yml'
+{
+  printf 'version: "%s"\n' "$version"
+  printf 'released: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf 'artifacts:\n  git: %s\n' "$commit"
+  printf 'notes_url: https://github.com/hikidd/hermes-coder-pilot/releases/tag/v%s\n' "$version"
+} > "$feed"
+gh release create "v$version" "$archive" "$archive.sha256" "$feed" --repo hikidd/hermes-coder-pilot --verify-tag --title "CoderPilot $version" --notes "源码提交：$source_sha；安装提交：$commit；更新源：$feed_url"
