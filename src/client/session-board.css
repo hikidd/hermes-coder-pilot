@@ -94,7 +94,7 @@
 .dc-tone-workspaces > span { gap: 4px; font-weight: 550; }
 .dc-tone-workspaces .dc-wb-icon { width: 14px; height: 14px; stroke-width: 2.5; }
 .dc-tone-workspaces > strong { font-size: 28px; font-weight: 650; }
-.dc-root .dc-board-metric.dc-tone-workspaces[aria-pressed="true"] { border-color: var(--dc-folder-accent); box-shadow: inset 3px 0 var(--dc-folder-accent); }
+.dc-root .dc-board-metric.dc-tone-workspaces[aria-pressed="true"] { border-color: var(--dc-folder-accent); }
 .dc-workspace-folder { position: absolute; width: min(43%, 92px); right: 3px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
   .dc-folder-papers { transition: transform .2s ease; }
