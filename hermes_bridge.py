@@ -559,23 +559,47 @@ class Runtime(_RuntimeBase):
             fingerprint = hashlib.sha256(self.host.read_bytes() + b"\0" + config.encode()).hexdigest()
             value = self.read_metadata()
             legacy = value is not None and value["socket"] != str(self.socket)
+            previous = value.get("fingerprint") if value is not None else None
+            changed = value is not None and previous != fingerprint
+            # 缺少有效指纹的记录不能用版本错误掩盖本来的身份冲突。
+            updating = changed and isinstance(previous, str) and re.fullmatch(r"[a-f0-9]{64}", previous) is not None
+            refusal = BridgeError("runtime_version", "核心产物已更新；请先结束旧插件进程再重载，不会中断现有会话。")
             if value is not None and _recorded_process_exited(value):
-                if legacy:
-                    self._remove_stale_socket(None)
-                if self._remove_stale_socket(value):
-                    self.metadata.unlink()
-                    value, legacy = None, False
+                try:
+                    if updating and _process_start(value["pid"]) is not None:
+                        raise refusal  # 启动时间不同但 PID 仍被占用，保留现有记录。
+                    if legacy:
+                        self._remove_stale_socket(None)
+                    if self._remove_stale_socket(value) or updating:
+                        self.metadata.unlink()
+                        value, legacy = None, False
+                except (BridgeError, OSError):
+                    if updating:
+                        raise refusal from None
+                    raise
             probe_error = None
             try:
                 ready = value is not None and self.probe(value, allow_version=True)
             except BridgeError as error:
+                if updating:
+                    raise refusal from None
                 if error.code != "runtime_unavailable":
                     raise
                 probe_error = error
                 ready = False
+            if ready and changed:
+                if not updating:
+                    raise refusal
+                try:
+                    if legacy:
+                        self._remove_stale_socket(None)
+                    stopped = self._stop(value, reload=True)
+                except (BridgeError, OSError):
+                    raise refusal from None
+                if not stopped:
+                    raise refusal
+                value, legacy, ready = None, False, False
             if ready:
-                if value.get("fingerprint") != fingerprint:
-                    raise BridgeError("runtime_version", "核心产物已更新；请先结束旧插件进程再重载，不会中断现有会话。")
                 if legacy:
                     self.borrowed = True
                     return value
@@ -584,6 +608,9 @@ class Runtime(_RuntimeBase):
                 _atomic_json(self.metadata, value)
                 self.borrowed, self.registered = False, True
                 return value
+            if updating and value is not None:
+                # 重载不能借道未就绪进程恢复，后者不一定能认证 socket 对端。
+                raise refusal
             if len(os.fsencode(self.socket)) >= MAX_SOCKET_PATH_BYTES:
                 raise BridgeError("runtime_unavailable", f"插件 Unix socket 完整路径须少于 {MAX_SOCKET_PATH_BYTES} 字节。")
             node = os.environ.get("HERMES_CODER_NODE") or shutil.which("node")
@@ -668,28 +695,34 @@ class Runtime(_RuntimeBase):
             self.registered = False
             if value["clients"]:
                 return
-            try:
-                pidfd = os.pidfd_open(value["pid"])
-            except (AttributeError, OSError):
-                return
-            try:
-                if _process_start(value["pid"]) != value.get("start"):
-                    return
+            self._stop(value)
+
+    def _stop(self, value: dict, *, reload: bool = False) -> bool:
+        # 调用方持有运行锁，且已通过 socket 对端及健康检查。
+        pid, start = value["pid"], value["start"]
+        try:
+            pidfd = os.pidfd_open(pid)
+        except (AttributeError, OSError):
+            return False
+        try:
+            if _process_start(pid) != start:
+                return False
+            if reload and self._node_host(pid, start, _node_executable()) != self.host:
+                # 可以借用不同安装根的兼容服务，但不能替对方升级。
+                return False
+            exited = select.poll()
+            exited.register(pidfd, select.POLLIN)
+            if not exited.poll(0):
                 signal.pidfd_send_signal(pidfd, signal.SIGTERM)
-            finally:
-                os.close(pidfd)
-            if self.child is not None and self.child.pid == value["pid"]:
-                try:
-                    self.child.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    return
-            else:
-                deadline = time.monotonic() + 3
-                while _process_start(value["pid"]) == value.get("start") and time.monotonic() < deadline:
-                    time.sleep(0.05)
-            if _process_start(value["pid"]) != value.get("start"):
-                self._remove_stale_socket(value)
-                self.metadata.unlink(missing_ok=True)
+                if not exited.poll(3000):
+                    return False
+        finally:
+            os.close(pidfd)
+        if self.child is not None and self.child.pid == pid:
+            self.child.poll()
+        self._remove_stale_socket(value)
+        self.metadata.unlink(missing_ok=True)
+        return True
 
 
 LOOPBACK = "127.0.0.1"
@@ -762,7 +795,7 @@ class _WindowsRuntime(_RuntimeBase):
             raise BridgeError("runtime_conflict", "Windows 私有核心端口文件内容无效。")
         return int(raw)
 
-    def _host_process(self, value: dict):
+    def _host_process(self, value: dict, *, reload: bool = False):
         node = _node_executable()
         try:
             process = self.psutil.Process(value["pid"])
@@ -772,10 +805,15 @@ class _WindowsRuntime(_RuntimeBase):
                 args = process.cmdline()
                 if len(args) == 2:
                     host = Path(args[1])
-                    if (host.is_absolute() and host.name == "host.mjs" and host.parent.name == "lib"
-                            and hashlib.sha256(host.read_bytes()).hexdigest() == value["host_sha256"]
-                            and process.is_running()):
-                        return process
+                    if host.is_absolute() and host.name == "host.mjs" and host.parent.name == "lib":
+                        if reload:
+                            # 磁盘产物已更换，只允许重载本安装、本 profile 的进程。
+                            matches = (host == self.host and process.environ().get("HERMES_CODER_STATE_DIR")
+                                       == str(self.directory / "contexts"))
+                        else:
+                            matches = hashlib.sha256(host.read_bytes()).hexdigest() == value["host_sha256"]
+                        if matches and process.is_running():
+                            return process
         except (OSError, ValueError, self.psutil.Error):
             pass
         raise BridgeError("runtime_conflict", "Windows 私有核心进程身份无法确认；已保留现有服务。")
@@ -791,11 +829,11 @@ class _WindowsRuntime(_RuntimeBase):
             pass
         raise BridgeError("runtime_conflict", "Windows 私有核心端口与进程身份不匹配；已保留现有服务。")
 
-    def probe(self, value: dict) -> bool:
+    def probe(self, value: dict, *, reload: bool = False) -> bool:
         port = value["port"]
         if port is None or self.read_port() != port:
             return False
-        process = self._host_process(value)
+        process = self._host_process(value, reload=reload)
         try:
             with socket.create_connection((LOOPBACK, port), timeout=1.0) as peer:
                 # 发送 Bearer 前检查已建立连接的服务端 PID，而非只检查监听表。
@@ -820,8 +858,10 @@ class _WindowsRuntime(_RuntimeBase):
         self.port_file.unlink(missing_ok=True)
         self.metadata.unlink(missing_ok=True)
 
-    def _terminate(self, value: dict) -> None:
-        process = self._host_process(value)
+    def _terminate(self, value: dict, *, reload: bool = False) -> None:
+        if reload and self.read_port() != value["port"]:
+            raise BridgeError("runtime_conflict", "Windows 私有核心端口文件在重载期间发生变化。")
+        process = self._host_process(value, reload=reload)
         self._verify_port_owner(process, value["port"])
         try:
             process.terminate()
@@ -846,22 +886,36 @@ class _WindowsRuntime(_RuntimeBase):
             content = self.host.read_bytes()
             fingerprint = hashlib.sha256(content + b"\0" + config.encode()).hexdigest()
             value = self.read_metadata()
+            changed = value is not None and value["fingerprint"] != fingerprint
+            refusal = BridgeError("runtime_version", "核心产物已更新；请先结束旧插件进程再重载。")
             if value is not None and _recorded_process_exited(value):
-                self._forget()
+                if changed and self.psutil.pid_exists(value["pid"]):
+                    raise refusal  # PID 已复用，保留记录等待人工核实。
+                try:
+                    self._forget()
+                except OSError:
+                    if changed:
+                        raise refusal from None
+                    raise
                 value = None
             if value is not None:
-                # Hermes 异常退出可能留下尚未补全端口的记录。
-                if value["port"] is None:
-                    value["port"] = self.read_port()
                 try:
-                    ready = self.probe(value)
-                except BridgeError as error:
-                    if error.code != "runtime_unavailable" or _live_clients(value["clients"]):
+                    # Hermes 异常退出可能留下尚未补全端口的记录。
+                    if value["port"] is None:
+                        value["port"] = self.read_port()
+                    ready = self.probe(value, reload=changed)
+                except (BridgeError, OSError) as error:
+                    if changed:
+                        raise refusal from None
+                    if not isinstance(error, BridgeError) or error.code != "runtime_unavailable" or _live_clients(value["clients"]):
                         raise
                     ready = False
-                if ready:
-                    if value["fingerprint"] != fingerprint:
-                        raise BridgeError("runtime_version", "核心产物已更新；请先结束旧插件进程再重载。")
+                if ready and changed:
+                    try:
+                        self._terminate(value, reload=True)
+                    except (BridgeError, OSError):
+                        raise refusal from None
+                elif ready:
                     clients = _live_clients(value["clients"])
                     clients[self.client_key] = True
                     if clients != value["clients"] or not self.registered:
@@ -869,9 +923,12 @@ class _WindowsRuntime(_RuntimeBase):
                         _atomic_json(self.metadata, value)
                     self.registered = True
                     return value
-                if _live_clients(value["clients"]) or value["port"] is None or self.read_port() != value["port"]:
+                elif changed:
+                    raise refusal
+                elif _live_clients(value["clients"]) or value["port"] is None or self.read_port() != value["port"]:
                     raise BridgeError("runtime_unavailable", "已记录的 Windows 私有核心未就绪；已保留现有服务。")
-                self._terminate(value)
+                else:
+                    self._terminate(value)
             if self.read_port() is not None:
                 raise BridgeError("runtime_conflict", "Windows 端口文件缺少对应的进程记录；已保留现有文件。")
             return self._start(fingerprint, hashlib.sha256(content).hexdigest())

@@ -1,8 +1,9 @@
 """Unix socket 桥接及子进程生命周期的隔离回归测试。"""
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import importlib.util
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -177,14 +178,133 @@ class RuntimeTests(unittest.TestCase):
                 self.assertFalse(instance.metadata.exists())
                 self.assertFalse(instance.socket.exists())
 
-    def test_fingerprint_change_does_not_stop_live_daemon(self):
-        instance = self.instance()
-        value = instance.ensure()
+    def test_config_change_restarts_live_daemon(self):
+        owner, client = self.instance(), self.instance()
+        before = owner.ensure()
+        self.assertEqual(client.ensure()['pid'], before['pid'])
         with mock.patch.dict(os.environ, {'HERMES_CODER_TERMINAL_CONFIG': '{"terminals":false}'}):
+            after = client.ensure()
+            self.assertNotEqual(after['pid'], before['pid'])
+            self.assertTrue(client.probe(after))
+            self.assertEqual(client.read_metadata()['clients'], {client.client_key: True})
+            client.close()
+        self.assertEqual(owner.child.wait(timeout=5), 0)
+
+    def test_host_change_restores_remembered_contexts_for_multiple_clients(self):
+        users = {f'synthetic-account-{index}': f'01000000-0000-4000-8000-{index:012d}' for index in range(2)}
+
+        class MockCoder(BaseHTTPRequestHandler):
+            def do_GET(self):
+                token = self.headers.get('Coder-Session-Token')
+                if self.path != '/api/v2/users/me' or token not in users:
+                    self.send_error(401)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps({'id': users[token], 'username': token, 'name': token}).encode())
+
+            def log_message(self, *_):
+                pass
+
+        root = self.copy_root(Path(self.temp.name) / 'root')
+        owner, client = self.instance(root), self.instance(root)
+        before = owner.ensure()
+        self.assertEqual(client.ensure()['pid'], before['pid'])
+        self.assertEqual(len(owner.read_metadata()['clients']), 2)
+        contexts = [bridge.Scope(self.home, 'p', user).context for user in ('alice', 'bob', 'guest')]
+        credentials = {}
+        api = 'http://localhost/api/plugins/coder-pilot'
+        with ThreadingHTTPServer(('127.0.0.1', 0), MockCoder) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                url = f'http://127.0.0.1:{server.server_port}'
+                with httpx.Client(transport=httpx.HTTPTransport(uds=str(owner.socket))) as http:
+                    for index, context in enumerate(contexts[:2]):
+                        token = f'synthetic-account-{index}'
+                        login = http.post(f'{api}/login', json={'url': url, 'token': token, 'remember': True},
+                                          headers={'Authorization': 'Bearer ' + before['secret'],
+                                                   'X-Coder-Pilot-Context': context})
+                        self.assertEqual(login.status_code, 200)
+                        path = owner.directory / 'contexts' / context / 'credential.json'
+                        credentials[path] = path.read_bytes()
+                with (root / 'lib' / 'host.mjs').open('ab') as host:
+                    host.write(b'\n// synthetic upgrade\n')
+                after = client.ensure()
+                self.assertNotEqual(after['pid'], before['pid'])
+                self.assertNotEqual(after['fingerprint'], before['fingerprint'])
+                self.assertEqual(owner.child.wait(timeout=5), 0)
+                self.assertEqual(client.read_metadata()['clients'], {client.client_key: True})
+                self.assertEqual(owner.ensure()['pid'], after['pid'])
+                with httpx.Client(transport=httpx.HTTPTransport(uds=str(client.socket))) as http:
+                    for index, context in enumerate(contexts):
+                        state = http.get(f'{api}/state', headers={'Authorization': 'Bearer ' + after['secret'],
+                                                                 'X-Coder-Pilot-Context': context})
+                        self.assertEqual(state.status_code, 200)
+                        self.assertEqual(state.json()['authenticated'], index < 2)
+                        if index < 2:
+                            self.assertEqual(state.json()['user']['id'], users[f'synthetic-account-{index}'])
+                self.assertEqual({path: path.read_bytes() for path in credentials}, credentials)
+            finally:
+                server.shutdown()
+                thread.join(timeout=3)
+
+    def test_host_change_with_wrong_start_rejects_without_signalling(self):
+        root = self.copy_root(Path(self.temp.name) / 'root')
+        owner, client = self.instance(root), self.instance(root)
+        value = owner.ensure()
+        bridge._atomic_json(owner.metadata, {**value, 'start': str(int(value['start']) + 1)})
+        record = owner.metadata.read_bytes()
+        inode = owner.socket.stat().st_ino
+        with owner.host.open('ab') as host:
+            host.write(b'\n')
+        try:
+            with mock.patch.object(bridge.signal, 'pidfd_send_signal') as send:
+                with self.assertRaises(bridge.BridgeError) as error:
+                    client.ensure()
+                send.assert_not_called()
+            self.assertEqual(error.exception.code, 'runtime_version')
+            self.assertEqual(owner.metadata.read_bytes(), record)
+            self.assertEqual(owner.socket.stat().st_ino, inode)
+            self.assertTrue(owner.probe(value))
+        finally:
+            bridge._atomic_json(owner.metadata, value)
+
+    def test_reload_without_ready_socket_does_not_reclaim_running_process(self):
+        root = self.copy_root(self.home / 'plugins' / bridge.PLUGIN_ID)
+        owner, client = self.instance(root), self.instance(root)
+        value = owner.ensure()
+        record = owner.metadata.read_bytes()
+        moved_socket = owner.socket.with_suffix('.saved')
+        owner.socket.rename(moved_socket)
+        try:
+            with owner.host.open('ab') as host:
+                host.write(b'\n')
+            with mock.patch.object(bridge.signal, 'pidfd_send_signal') as send:
+                with self.assertRaises(bridge.BridgeError) as error:
+                    client.ensure()
+                send.assert_not_called()
+            self.assertEqual(error.exception.code, 'runtime_version')
+            self.assertEqual(owner.metadata.read_bytes(), record)
+            self.assertIsNone(owner.child.poll())
+            self.assertIsNone(client.child)
+        finally:
+            moved_socket.rename(owner.socket)
+        self.assertTrue(owner.probe(value))
+
+    def test_reload_cleanup_failure_retains_record_and_refuses_start(self):
+        owner, client = self.instance(), self.instance()
+        owner.ensure()
+        record = owner.metadata.read_bytes()
+        with mock.patch.dict(os.environ, {'HERMES_CODER_TERMINAL_CONFIG': '{"terminals":false}'}), \
+                mock.patch.object(client, '_remove_stale_socket', side_effect=OSError('synthetic cleanup failure')):
             with self.assertRaises(bridge.BridgeError) as error:
-                self.instance().ensure()
+                client.ensure()
         self.assertEqual(error.exception.code, 'runtime_version')
-        self.assertTrue(instance.probe(value))
+        self.assertEqual(owner.child.wait(timeout=5), 0)
+        self.assertEqual(owner.metadata.read_bytes(), record)
+        self.assertIsNone(client.child)
 
     def copy_root(self, root):
         (root / 'lib').mkdir(parents=True, exist_ok=True)
@@ -1226,6 +1346,98 @@ if (process.env.SYNTHETIC_IDLE === '1') {
                         outside = launch / 'cache' / 'scratch' / f'coder-pilot-{os.getuid()}' / (name + '.sock')
                         self.assertNotIn(outside, instance._socket_paths())
                         self.assertNotIn(outside.with_name(instance.socket.name), instance._socket_paths())
+
+
+class WindowsReloadTests(unittest.TestCase):
+    """在不支持 Windows 系统调用的环境验证重载控制流及拒绝条件。"""
+
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory(prefix='hc-win-'))
+        self.psutil = mock.Mock(Error=OSError, NoSuchProcess=ProcessLookupError, TimeoutExpired=TimeoutError,
+                                CONN_ESTABLISHED='ESTABLISHED', CONN_LISTEN='LISTEN')
+        self.process = self.psutil.Process.return_value
+        self.process.create_time.return_value = 123.0
+        self.process.username.return_value = 'synthetic-user'
+        self.process.exe.return_value = sys.executable
+        self.process.is_running.return_value = True
+        self.psutil.pid_exists.return_value = True
+        with mock.patch.object(bridge, '_windows_psutil', return_value=self.psutil):
+            self.runtime = bridge._WindowsRuntime(Path(temp) / 'home', Path(temp) / 'root')
+        self.runtime.host.parent.mkdir(parents=True)
+        self.runtime.host.write_bytes(b'new host')
+        self.runtime.directory.mkdir(parents=True, mode=0o700)
+        self.process.cmdline.return_value = [sys.executable, str(self.runtime.host)]
+        self.process.environ.return_value = {'HERMES_CODER_STATE_DIR': str(self.runtime.directory / 'contexts')}
+        self.port = 3301
+        self.client_address = ('127.0.0.1', 3302)
+        self.connections = [types.SimpleNamespace(laddr=('127.0.0.1', self.port), raddr=address, status=status)
+                            for address, status in (((), 'LISTEN'), (self.client_address, 'ESTABLISHED'))]
+        self.process.net_connections.return_value = self.connections
+        self.value = {'pid': 1234, 'start': '123', 'secret': 'a' * 64, 'port': self.port,
+                      'protocol': bridge.PROTOCOL, 'fingerprint': 'b' * 64, 'host_sha256': 'c' * 64,
+                      'clients': {self.runtime.client_key: True}}
+        bridge._atomic_json(self.runtime.metadata, self.value)
+        self.runtime.port_file.touch(mode=0o600)
+        self.runtime.port_file.write_bytes(str(self.port).encode())
+        self.enterContext(mock.patch.object(self.runtime, 'locked', side_effect=nullcontext))
+        self.enterContext(mock.patch.object(bridge, '_node_executable', return_value=sys.executable))
+        self.recorded_exited = self.enterContext(mock.patch.object(bridge, '_recorded_process_exited', return_value=False))
+        peer = self.enterContext(mock.patch.object(bridge.socket, 'create_connection')).return_value.__enter__.return_value
+        peer.getsockname.return_value = self.client_address
+        self.http = self.enterContext(mock.patch.object(bridge.http.client, 'HTTPConnection')).return_value
+        response = self.http.getresponse.return_value
+        response.status = 200
+        response.read.return_value = json.dumps({'ready': True, 'pid': self.value['pid'], 'protocol': bridge.PROTOCOL}).encode()
+        self.start = self.enterContext(mock.patch.object(self.runtime, '_start', return_value={'pid': 4321}))
+
+    def test_changed_host_rechecks_port_owner_terminates_and_starts(self):
+        def start(*_):
+            self.process.terminate.assert_called_once_with()
+            self.process.wait.assert_called_once_with(timeout=3)
+            self.assertFalse(self.runtime.port_file.exists())
+            self.assertFalse(self.runtime.metadata.exists())
+            return {'pid': 4321}
+
+        self.start.side_effect = start
+        self.assertEqual(self.runtime.ensure(), {'pid': 4321})
+        self.http.request.assert_called_once()
+        self.assertEqual(self.process.net_connections.call_count, 3)
+
+    def assert_reload_refused(self):
+        with self.assertRaises(bridge.BridgeError) as error:
+            self.runtime.ensure()
+        self.assertEqual(error.exception.code, 'runtime_version')
+        self.assertEqual(self.runtime.read_metadata(), self.value)
+        self.assertEqual(self.runtime.read_port(), self.port)
+        self.start.assert_not_called()
+
+    def test_wrong_established_port_owner_receives_no_credentials_or_signal(self):
+        self.process.net_connections.return_value = self.connections[:1]
+        self.assert_reload_refused()
+        self.http.request.assert_not_called()
+        self.process.terminate.assert_not_called()
+
+    def test_port_owner_changes_after_probe_and_before_termination(self):
+        self.process.net_connections.side_effect = [self.connections, self.connections, []]
+        self.assert_reload_refused()
+        self.process.terminate.assert_not_called()
+
+    def test_wrong_start_time_preserves_record_without_signal(self):
+        self.process.create_time.return_value = 124
+        self.recorded_exited.return_value = True
+        self.assert_reload_refused()
+        self.http.request.assert_not_called()
+        self.process.terminate.assert_not_called()
+
+    def test_other_profile_is_not_stopped(self):
+        self.process.environ.return_value = {'HERMES_CODER_STATE_DIR': str(self.runtime.directory.parent / 'contexts')}
+        self.assert_reload_refused()
+        self.http.request.assert_not_called()
+        self.process.terminate.assert_not_called()
+
+    def test_termination_failure_keeps_record_and_does_not_start(self):
+        self.process.terminate.side_effect = PermissionError('synthetic denial')
+        self.assert_reload_refused()
 
 
 class ResponseTests(unittest.IsolatedAsyncioTestCase):
