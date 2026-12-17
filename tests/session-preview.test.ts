@@ -9,13 +9,13 @@ import { WORKSPACE, AGENT, TEST_TOKEN, startMock } from './fixtures/mock-coder.t
 const b64 = (value: string) => Buffer.from(value).toString('base64')
 const wrap = (rows: string) => `noise\nDSH_PREVIEW_abc\n${rows}\nDSH_PREVIEW_END_abc\n`
 test('preview framing preserves multiline Unicode, directory and activity without interpreting task state', () => {
-  const preview = parsePreviews(wrap(`1|${b64('/workspace/项目')}|1780000000|${b64('已完成\n❯ <script>\x1b[31m中文')}|0`), 'abc')
-  assert.deepEqual(preview, [{ slot: 1, directory: '/workspace/项目', activityAt: 1780000000000, text: '已完成\n❯ <script>中文' }])
+  const preview = parsePreviews(wrap(`9|${b64('/workspace/项目')}|1780000000|${b64('已完成\n❯ <script>\x1b[31m中文')}|0`), 'abc')
+  assert.deepEqual(preview, [{ slot: 9, directory: '/workspace/项目', activityAt: 1780000000000, text: '已完成\n❯ <script>中文' }])
   assert.deepEqual(parsePreviews(wrap(''), 'abc'), [])
   assert.equal(parsePreviews(wrap('3||0||1'), 'abc')[0]?.error, '暂时无法截取终端输出。')
 })
 test('preview rejects missing boundaries, invalid encoding, unknown and duplicate slots', () => {
-  for (const rows of ['6||0||0', '1|!|0||0', '1||wat||0', '1||0||0\n1||0||0', `1||0|${'a'.repeat(7000)}|0`]) assert.throws(() => parsePreviews(wrap(rows), 'abc'))
+  for (const rows of ['10||0||0', '1|!|0||0', '1||wat||0', '1||0||0\n1||0||0', `1||0|${'a'.repeat(7000)}|0`]) assert.throws(() => parsePreviews(wrap(rows), 'abc'))
   assert.throws(() => parsePreviews('DSH_PREVIEW_abc\n', 'abc'))
 })
 test('screen probe stays compact and never attaches, starts a launcher, sends keys or resizes', () => {

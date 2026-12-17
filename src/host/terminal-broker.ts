@@ -90,7 +90,7 @@ export class TerminalBroker {
   }
   async stop(owner: string, target: Target, mode: StopMode, cursor: string | undefined, waitMs: number, signal: AbortSignal, onAttempt: () => void): Promise<StopObservation> {
     this.enabled(); uuid(target.workspaceId); uuid(target.agentId); stopMode(mode); integer(waitMs, 0, 10_000)
-    if (!SLOTS.includes(target.slot)) throw new AppError('invalid_slot', '只允许 cc1～cc5。')
+    if (!SLOTS.includes(target.slot)) throw new AppError('invalid_slot', '只允许 cc1～cc9。')
     const login = this.auth.require()
     const combined = AbortSignal.any([login.signal, signal])
     const { agent } = await login.api.target(target.workspaceId, target.agentId, combined); this.auth.assert(login)
@@ -182,7 +182,7 @@ export class TerminalBroker {
   }
   async open(target: Target, readonly: boolean, start: boolean, cols: number, rows: number, owner?: string, signal?: AbortSignal): Promise<TerminalHandle> {
     this.enabled(); uuid(target.workspaceId); uuid(target.agentId)
-    if (!SLOTS.includes(target.slot)) throw new AppError('invalid_slot', '只允许 cc1～cc5。')
+    if (!SLOTS.includes(target.slot)) throw new AppError('invalid_slot', '只允许 cc1～cc9。')
     integer(cols, 2, 500); integer(rows, 2, 300)
     if (this.views.size >= 15) throw new AppError('terminal_limit', '已达到终端视图上限，请先关闭其他视图。', 429)
     const login = this.auth.require()

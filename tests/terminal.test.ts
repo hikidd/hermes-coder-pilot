@@ -16,12 +16,29 @@ export async function setup(options: { probeCloses?: number } = {}) {
   return { mock, auth, broker, control, close: async () => { control.dispose(); broker.dispose(); auth.dispose(); await new Promise(resolve => setTimeout(resolve, 100)); await mock.close() } }
 }
 const target = { workspaceId: WORKSPACE, agentId: AGENT, slot: 1 as const }
-test('five slots are metadata only, no implicit attach or launch', async t => {
+test('nine slots are metadata only, no implicit attach or launch', async t => {
   const context = await setup(); t.after(context.close)
   const result = await context.broker.sessions(WORKSPACE, AGENT)
-  assert.equal(result.length, 5); assert.equal(result[0]?.title, '⏳ | 1 | 终端交互验证'); assert.equal(result[1]?.exists, false)
+  assert.deepEqual(result.map(session => session.slot), [1, 2, 3, 4, 5, 6, 7, 8, 9]); assert.equal(result[0]?.title, '⏳ | 1 | 终端交互验证'); assert.equal(result.at(-1)?.exists, false)
   assert.equal(context.mock.commands.filter(command => command.includes('attach-session')).length, 0)
 })
+test('面板可启动并连接 cc9，同时拒绝 cc10', async t => {
+  const context = await setup(); t.after(context.close)
+  const route = createRoutes(context.auth, context.broker, context.control).find(route => route.path === ROUTES.open)!
+  const open = (slot: number) => route.fetch(new Request(`http://dsh${ROUTES.open}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...target, slot, start: true }),
+  }))
+  assert.equal((await open(10)).status, 400)
+  assert(!context.mock.commands.some(command => command.includes('attach-session')))
+  const response = await open(9)
+  assert.equal(response.status, 200)
+  const handle = await response.json()
+  assert.equal(handle.target.slot, 9)
+  assert(context.mock.commands.some(command => /eval cc9\b/.test(command)))
+  assert.equal((await context.broker.sessions(WORKSPACE, AGENT, true)).at(-1)?.exists, true)
+})
+
 test('多个终端共享连接并直接输入，各自序号和重复输入独立校验', async t => {
   const context = await setup(); t.after(context.close)
   const [first, second] = await Promise.all([1, 2].map(() => context.broker.open(target, false, false, 100, 30)))

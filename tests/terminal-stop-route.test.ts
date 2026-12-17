@@ -108,7 +108,7 @@ test('面板结束接口拒绝只读、模型视图、伪造目标和无效句�
   assert(!c.mock.commands.some(command => command.includes('kill-session')))
   assert.equal((await post(route, { ...target, id: c.ui.id })).status, 400)
   assert.equal((await post(route, { ...target, id: c.ui.id, requestId: 123456789 })).status, 400)
-  const bad = await post(route, { ...target, slot: 6, id: c.ui.id, requestId: 'invalid-panel-slot' })
+  const bad = await post(route, { ...target, slot: 10, id: c.ui.id, requestId: 'invalid-panel-slot' })
   assert.equal(bad.status, 400)
   await c.auth.logout()
   assert.equal((await post(route, { ...target, id: c.ui.id, requestId: 'logged-out-panel' })).status, 401)

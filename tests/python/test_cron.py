@@ -24,7 +24,7 @@ TARGET = {'workspaceId': '7d7873c0-2a80-45a2-81c8-4cc98bffadb5',
           'agentId': 'bae03039-5a07-4655-8fe0-60dafe74b9b7', 'slot': 2}
 ARGS = {**TARGET, 'requestId': 'caller-request', 'task': '执行合成测试任务', 'cursor': 'cursor'}
 OTHER_TARGET = {'workspaceId': '99999999-9999-4999-8999-999999999999',
-                'agentId': '11111111-2222-4333-8444-555555555555', 'slot': 5}
+                'agentId': '11111111-2222-4333-8444-555555555555', 'slot': 9}
 PATROL_CALLS = {
     'coder_list_workspaces': {'scope': 'all', 'offset': 50},
     'coder_list_sessions': {key: value for key, value in TARGET.items() if key != 'slot'},

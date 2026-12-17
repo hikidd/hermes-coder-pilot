@@ -10,7 +10,7 @@ import { Auth } from '../../src/host/auth.ts'
 import { TerminalBroker } from '../../src/host/terminal-broker.ts'
 import { configDefaults } from '../../src/host/session-discovery.ts'
 import { AGENT, WORKSPACE, TEST_TOKEN, startMock } from '../fixtures/mock-coder.ts'
-import type { TerminalFrame } from '../../src/shared/contracts.ts'
+import { SLOTS, type TerminalFrame } from '../../src/shared/contracts.ts'
 test('real isolated tmux: same process, approval/rejection, interrupt, resize, detach, reopen', { skip: process.platform === 'win32', timeout: 45_000 }, async t => {
   const socket = `dsh-coder-test-${randomUUID()}`
   const tmux = (...args: string[]) => execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8' }).trim()
@@ -59,10 +59,10 @@ test('real isolated PTY: repeated concurrent short commands drain output before 
   for (let batch = 0; batch < 8; batch++) {
     await Promise.all([0, 1, 2].map(async index => {
       const nonce = randomUUID().replaceAll('-', '')
-      const frame = `DSH_BEGIN_${nonce}\n${[1, 2, 3, 4, 5].map(slot => `${slot}|0|0|||`).join('\n')}\nDSH_END_${nonce}\n`
+      const frame = `DSH_BEGIN_${nonce}\n${SLOTS.map(slot => `${slot}|0|0|||`).join('\n')}\nDSH_END_${nonce}\n`
       const command = `printf '%s' ${quote(frame)}`
       const output = await runProbe(api, AGENT, command, `DSH_END_${nonce}`)
-      assert.equal(parseSessions(output, nonce).length, 5, `Batch ${batch}, probe ${index}`)
+      assert.equal(parseSessions(output, nonce).length, 9, `Batch ${batch}, probe ${index}`)
     }))
   }
   assert.equal(mock.ptyRequests.length, 24)
@@ -70,7 +70,7 @@ test('real isolated PTY: repeated concurrent short commands drain output before 
   assert.equal(mock.messages.length, 0, 'Metadata probes must not send input')
 })
 
-test('compact metadata query equals legacy query across five real isolated sessions after modeled init fragmentation', { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
+test('compact metadata query equals legacy query across nine real isolated sessions after modeled init fragmentation', { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
   const { legacyDiscoveryCommand } = await import('../fixtures/legacy-discovery.ts')
   const { initPacket } = await import('../fixtures/coder-init.ts')
   const { discoveryCommand } = await import('../../src/host/session-discovery.ts')
@@ -81,8 +81,8 @@ test('compact metadata query equals legacy query across five real isolated sessi
   const config = configDefaults({ tmuxSocket: socket })
   let nonce = randomUUID().replaceAll('-', '')
   assert(parseSessions(execFileSync('sh', ['-c', discoveryCommand(config, nonce)], { encoding: 'utf8' }), nonce).every(session => !session.exists), 'Exact names must not match claude-10')
-  for (let slot = 1; slot <= 5; slot++) tmux('new-session', '-d', '-s', `claude-${slot}`, '-n', `标题 ${slot} | 边界`, 'sleep 60')
-  const pids = [1, 2, 3, 4, 5].map(slot => tmux('display-message', '-p', '-t', `=claude-${slot}:`, '#{pane_pid}'))
+  for (const slot of SLOTS) tmux('new-session', '-d', '-s', `claude-${slot}`, '-n', `标题 ${slot} | 边界`, 'sleep 60')
+  const pids = SLOTS.map(slot => tmux('display-message', '-p', '-t', `=claude-${slot}:`, '#{pane_pid}'))
   const expected = parseSessions(execFileSync('sh', ['-c', legacyDiscoveryCommand(config, nonce)], { encoding: 'utf8' }), nonce)
   const mock = await startMock({ realPty: true, initReadChunkBytes: 1200 }); t.after(() => mock.close())
   const api = new CoderApi(mock.url, TEST_TOKEN)
@@ -91,10 +91,12 @@ test('compact metadata query equals legacy query across five real isolated sessi
     const id = randomUUID().replaceAll('-', ''), command = discoveryCommand(config, id)
     assert(initPacket(command).length - 2 < 1200)
     const output = await runProbe(api, AGENT, command, `DSH_END_${id}`)
-    assert.deepEqual(parseSessions(output, id), expected)
+    const sessions = parseSessions(output, id)
+    assert.deepEqual(sessions, expected)
+    assert.deepEqual(sessions.filter(session => session.exists).map(session => session.slot), [1, 2, 3, 4, 5, 6, 7, 8, 9])
   }))
   assert.equal(mock.messages.length, 0)
   assert(!mock.commands.some(command => /attach-session|send-keys|capture-pane/.test(command)))
-  assert.deepEqual([1, 2, 3, 4, 5].map(slot => tmux('display-message', '-p', '-t', `=claude-${slot}:`, '#{pane_pid}')), pids)
-  assert([1, 2, 3, 4, 5].every(slot => tmux('display-message', '-p', '-t', `=claude-${slot}:`, '#{session_attached}') === '0'))
+  assert.deepEqual(SLOTS.map(slot => tmux('display-message', '-p', '-t', `=claude-${slot}:`, '#{pane_pid}')), pids)
+  assert(SLOTS.every(slot => tmux('display-message', '-p', '-t', `=claude-${slot}:`, '#{session_attached}') === '0'))
 })

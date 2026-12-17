@@ -8,6 +8,10 @@ const expected = ['coder_list_workspaces', 'coder_list_sessions', 'coder_start_s
 test('Hermes 工具共用登录、共享输入并保持调用者去重', async t => {
   const c = await controlContext(); t.after(c.close)
   assert.deepEqual(TOOL_DEFINITIONS.map(tool => tool.name).sort(), [...expected].sort())
+  for (const tool of TOOL_DEFINITIONS) {
+    const slot = tool.parameters.properties.slot
+    if (slot) assert.deepEqual(slot.enum, [1, 2, 3, 4, 5, 6, 7, 8, 9], tool.name)
+  }
   const read = await executeTool(c.control, 'coder_read_output', target, owner, signal()) as { nextCursor: string; inputCursor: string; control: { hermesAllowed: boolean } }
   assert.equal(read.control.hermesAllowed, true)
   const args = { ...target, requestId: 'request-01', task: 'implement the feature', cursor: read.inputCursor }
@@ -18,13 +22,17 @@ test('Hermes 工具共用登录、共享输入并保持调用者去重', async t
   assert.equal(other.delivery, 'sent')
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(c.mock.messages.filter(frame => frame.data === 'implement the feature\r').length, 1)
+  const ninth = { ...target, slot: 9 }
+  const started = await executeTool(c.control, 'coder_start_session', ninth, owner, signal()) as { session: { slot: number; exists: boolean } }
+  assert.equal(started.session.slot, 9)
+  assert.equal(started.session.exists, true)
 })
 
 test('Hermes 工具拒绝伪造参数、匿名调用与任意控制序列', async t => {
   const c = await controlContext(); t.after(c.close)
   for (const [name, args, caller, code] of [
     ['coder_read_output', { ...target, owner: 'fake' }, owner, 'invalid_args'],
-    ['coder_read_output', { ...target, slot: 6 }, owner, 'invalid_args'],
+    ['coder_read_output', { ...target, slot: 10 }, owner, 'invalid_args'],
     ['coder_send_keys', { ...target, requestId: 'invalid-key', cursor: 'old', key: '\x1b[B', intent: 'answer' }, owner, 'invalid_args'],
     ['coder_stop_session', { ...target, requestId: 'invalid-stop', mode: 'restart' }, owner, 'invalid_args'],
     ['coder_upload_file', { path: '/nonexistent' }, '', 'owner_required'],

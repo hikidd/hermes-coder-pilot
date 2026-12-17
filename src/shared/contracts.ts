@@ -1,5 +1,5 @@
-export type Slot = 1 | 2 | 3 | 4 | 5
-export const SLOTS: readonly Slot[] = [1, 2, 3, 4, 5]
+export type Slot = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+export const SLOTS: readonly Slot[] = [1, 2, 3, 4, 5, 6, 7, 8, 9]
 export interface User { id: string; username: string; name: string }
 export interface Agent { id: string; name: string; status: string; os: string; arch: string; directory: string; expandedDirectory: string; lifecycle: string }
 export interface Workspace {

@@ -10,7 +10,7 @@ const nonce = 'a'.repeat(32)
 test('compact query reduces the modeled SDK initialization below 1200 bytes, not just the URL encoding', () => {
   const old = initPacket(legacyDiscoveryCommand(configDefaults(), nonce))
   const current = initPacket(discoveryCommand(configDefaults(), nonce))
-  assert.equal(old.length - 2, 3151)
+  assert.equal(old.length - 2, 5239)
   assert(current.length - 2 < 1200, `Current initialization: ${current.length - 2}`)
   assert(current.length < old.length / 2)
   assert(readInitOnce(old, old.length), 'Old query is valid with a full body read')
@@ -28,7 +28,7 @@ test('query stays compact for maximum trusted prefix/socket and never captures p
   assert(initPacket(command).length - 2 < 1400)
   assert(!command.includes('\n')); assert(!command.includes('capture-pane')); assert(!command.includes('attach-session'))
   assert(!command.includes('send-keys')); assert(!command.includes('sleep')); assert(!command.includes('cc1'))
-  assert.match(command, /for slot in 1 2 3 4 5/)
+  assert.match(command, /for slot in 1 2 3 4 5 6 7 8 9;/)
 })
 test('modeled init short-read yields the observed open/1000/zero-output failure before any fixture command runs', async t => {
   const mock = await startMock({ initReadChunkBytes: 1200 }); t.after(() => mock.close())

@@ -145,10 +145,10 @@
 .dc-card-head { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-bottom: 9px; }
 .dc-card-head > div { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dc-card-number { display: grid; place-items: center; width: var(--dc-card-label-height); height: var(--dc-card-label-height); flex-shrink: 0; border: 1px solid currentColor; border-radius: 5px; font: 600 13px/1 var(--dc-font-mono); }
-.dc-slot-1 { color: var(--dc-blue); background: var(--dc-blue-soft); }
-.dc-slot-2 { color: var(--dc-purple); background: var(--dc-purple-bg); }
-.dc-slot-3 { color: var(--dc-amber); background: var(--dc-amber-bg); }
-.dc-slot-4 { color: var(--dc-cyan); background: var(--dc-cyan-bg); }
+.dc-slot-1, .dc-slot-6 { color: var(--dc-blue); background: var(--dc-blue-soft); }
+.dc-slot-2, .dc-slot-7 { color: var(--dc-purple); background: var(--dc-purple-bg); }
+.dc-slot-3, .dc-slot-8 { color: var(--dc-amber); background: var(--dc-amber-bg); }
+.dc-slot-4, .dc-slot-9 { color: var(--dc-cyan); background: var(--dc-cyan-bg); }
 .dc-slot-5 { color: var(--dc-success-ink); background: var(--dc-success-bg); }
 .dc-root .dc-card-head h3 { min-width: 0; font-size: 14px; }
 .dc-root .dc-card-head h3 button { display: block; text-align: left; width: 100%; min-height: 24px; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }

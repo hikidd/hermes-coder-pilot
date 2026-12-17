@@ -5,7 +5,7 @@ import { AppError } from './errors.ts'
 import { quote, type TerminalConfig } from './session-discovery.ts'
 
 export function socketCommand(config: TerminalConfig, nonce: string): string {
-  const body = `printf '\\nDSH_SOCKET_${nonce}\\n'; if ! command -v tmux >/dev/null 2>&1; then printf 'ERROR:no_tmux\\n'; else s=; for n in default claude; do v=$(tmux -L "$n" list-sessions -F '#S' 2>&1); r=$?; if [ "$r" = 0 ]; then printf '%s\\n' "$v" | grep -Eq ${quote(`^${config.sessionPrefix}[1-5]$`)} && s="$s $n"; else case "$v" in *'no server running'*|*'No such file or directory'*) ;; *) printf 'ERROR:permission\\n';; esac; fi; done; set -- $s; case $# in 0) printf 'SOCKET:default\\n';; 1) printf 'SOCKET:%s\\n' "$1";; *) printf 'ERROR:ambiguous\\n';; esac; fi; printf 'DSH_SOCKET_END_${nonce}\\n'`
+  const body = `printf '\\nDSH_SOCKET_${nonce}\\n'; if ! command -v tmux >/dev/null 2>&1; then printf 'ERROR:no_tmux\\n'; else s=; for n in default claude; do v=$(tmux -L "$n" list-sessions -F '#S' 2>&1); r=$?; if [ "$r" = 0 ]; then printf '%s\\n' "$v" | grep -Eq ${quote(`^${config.sessionPrefix}[1-9]$`)} && s="$s $n"; else case "$v" in *'no server running'*|*'No such file or directory'*) ;; *) printf 'ERROR:permission\\n';; esac; fi; done; set -- $s; case $# in 0) printf 'SOCKET:default\\n';; 1) printf 'SOCKET:%s\\n' "$1";; *) printf 'ERROR:ambiguous\\n';; esac; fi; printf 'DSH_SOCKET_END_${nonce}\\n'`
   return `sh -c ${quote(body)}`
 }
 export function parseSocket(output: string, nonce: string): 'default' | 'claude' {
@@ -21,7 +21,7 @@ export function parseSocket(output: string, nonce: string): 'default' | 'claude'
 }
 // 启动器可使用不同 socket；只接受属于此连接进程树且附着目标会话的客户端。
 export function attachmentSocketCommand(config: TerminalConfig, slot: number, pid: number, nonce: string): string {
-  if (!Number.isSafeInteger(pid) || pid < 2 || !Number.isInteger(slot) || slot < 1 || slot > 5) throw new Error('Invalid attachment identity')
+  if (!Number.isSafeInteger(pid) || pid < 2 || !Number.isInteger(slot) || slot < 1 || slot > 9) throw new Error('Invalid attachment identity')
   const body = `export LC_ALL=C; printf '\nDSH_ATTACHED_${nonce}\n'; for socket in default claude; do v=$(tmux -L "$socket" list-clients -F '#{client_pid}|#{session_name}' 2>&1); r=$?; if [ "$r" != 0 ]; then case "$v" in *'no server running'*|*'No such file or directory'*) continue;; *) printf 'ERROR:tmux\n'; continue;; esac; fi; while IFS='|' read -r p name; do [ "$name" = ${quote(`${config.sessionPrefix}${slot}`)} ] || continue; n=0; while [ "$n" -lt 32 ]; do case "$p" in ''|*[!0-9]*) break;; esac; [ "$p" -gt 1 ] || break; if [ "$p" = '${pid}' ]; then printf 'SOCKET:%s\n' "$socket"; break; fi; p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d '[:space:]'); n=$((n+1)); done; done <<EOF
 $v
 EOF

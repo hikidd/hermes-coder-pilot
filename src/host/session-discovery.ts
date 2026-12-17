@@ -13,7 +13,7 @@ export function configDefaults(input: Partial<TerminalConfig> = {}): TerminalCon
 export function quote(value: string): string { return `'${value.replace(/'/g, `'"'"'`)}'` }
 export function tmux(config: TerminalConfig): string { return `tmux${config.tmuxSocket ? ` -L ${quote(config.tmuxSocket)}` : ''}` }
 export function sessionName(config: TerminalConfig, slot: Slot): string {
-  if (!SLOTS.includes(slot)) throw new AppError('invalid_slot', '只允许 cc1～cc5。')
+  if (!SLOTS.includes(slot)) throw new AppError('invalid_slot', '只允许 cc1～cc9。')
   return `${config.sessionPrefix}${slot}`
 }
 export function discoveryCommand(config: TerminalConfig, nonce: string): string {

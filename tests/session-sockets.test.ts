@@ -27,7 +27,7 @@ test('启动器连接的 socket 只接受唯一且完整的身份结果', () => 
 test('socket resolution uses a separate short read-only command without enlarging the metadata packet', () => {
   const command = socketCommand(configDefaults(), 'a'.repeat(32))
   assert(initPacket(command).length - 2 < 1200)
-  assert(command.includes('default claude')); assert(command.includes('^claude-[1-5]$'))
+  assert(command.includes('default claude')); assert(command.includes('^claude-[1-9]$'))
   assert(!/attach-session|capture-pane|send-keys|new-session|resize|kill-|exec cc/.test(command))
 })
 for (const socket of ['default', 'claude'] as const) test(`${socket} socket is shared by discovery, previews, attachment and cleanup`, async t => {

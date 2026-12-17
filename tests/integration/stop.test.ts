@@ -109,22 +109,23 @@ test('真实隔离 tmux：启动前陈旧 default 与实际 claude 附着，正�
   tmux('default', 'has-session', '-t', '=unrelated')
 })
 
-test('真实隔离 tmux：空槽经 cc1 启动器从 default 切到 claude 后停止', { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
+test('真实隔离 tmux：空槽经 cc9 启动器从 default 切到 claude 后停止', { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'hermes-launch-')), oldHome = process.env.HOME, oldTmp = process.env.TMUX_TMPDIR, oldShell = process.env.SHELL, oldPath = process.env.PATH
   process.env.HOME = dir; process.env.TMUX_TMPDIR = dir; process.env.SHELL = join(dir, 'bash'); process.env.PATH = `${dir}/.local/bin:${oldPath ?? ''}`
   writeFileSync(join(dir, 'bash'), '#!/bin/sh\nshift\nexec /bin/sh -c "$1"\n', { mode: 0o755 })
   mkdirSync(join(dir, '.local', 'bin'), { recursive: true })
-  writeFileSync(join(dir, '.local', 'bin', 'cc1'), `#!/bin/sh\nexec tmux -L claude new-session -A -s claude-1 python3 -I -u -c "while True: input('fixture> ')"\n`, { mode: 0o755 })
+  writeFileSync(join(dir, '.local', 'bin', 'cc9'), `#!/bin/sh\nexec tmux -L claude new-session -A -s claude-9 python3 -I -u -c "while True: input('fixture> ')"\n`, { mode: 0o755 })
   const tmux = (...args: string[]) => execFileSync('tmux', ['-L', 'claude', ...args], { encoding: 'utf8' }).trim()
   t.after(() => { try { tmux('kill-server') } catch {} ; if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome; if (oldTmp === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = oldTmp; if (oldShell === undefined) delete process.env.SHELL; else process.env.SHELL = oldShell; if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; rmSync(dir, { recursive: true, force: true }) })
-  const c = await controlContext({ directory: dir }, true, {}, true); t.after(c.close)
-  let page = await c.control.read(owner, target, undefined, 16384, 0, signal())
+  const ninth = { ...target, slot: 9 as const }
+  const c = await controlContext({ directory: dir }, true, {}, true, ninth); t.after(c.close)
+  let page = await c.control.read(owner, ninth, undefined, 16384, 0, signal())
   const until = Date.now() + 5000
-  while (!page.inputReady && Date.now() < until) { await c.control.read(owner, target, page.nextCursor, 16384, 200, signal()); page = await c.control.read(owner, target, undefined, 16384, 0, signal()) }
+  while (!page.inputReady && Date.now() < until) { await c.control.read(owner, ninth, page.nextCursor, 16384, 200, signal()); page = await c.control.read(owner, ninth, undefined, 16384, 0, signal()) }
   assert(page.inputReady, page.text)
   tmux('new-session', '-d', '-s', 'claude-2', 'sleep 600')
-  const result = await c.control.stop(owner, target, 'real-launch-socket', 'graceful', page.inputCursor, 300, signal())
+  const result = await c.control.stop(owner, ninth, 'real-launch-socket', 'graceful', page.inputCursor, 300, signal())
   assert.equal(result.sessionState, 'running', JSON.stringify(result)); assert.equal(result.delivery, 'sent')
-  tmux('has-session', '-t', '=claude-1'); tmux('has-session', '-t', '=claude-2')
+  tmux('has-session', '-t', '=claude-9'); tmux('has-session', '-t', '=claude-2')
   assert(c.mock.commands.some(command => command.includes('DSH_ATTACHED_END_')))
 })

@@ -70,7 +70,7 @@
   },
   {
     "name": "coder_list_sessions",
-    "description": "查询明确选定的 Coder 工作区和 Agent 中 cc1～cc5 的元数据及 Hermes 默认控制权限。不启动或附着会话；标题不代表可靠的任务状态。",
+    "description": "查询明确选定的 Coder 工作区和 Agent 中 cc1～cc9 的元数据及 Hermes 默认控制权限。不启动或附着会话；标题不代表可靠的任务状态。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -111,9 +111,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         }
       },
       "required": [
@@ -145,9 +149,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         },
         "requestId": {
           "type": "string",
@@ -202,9 +210,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         },
         "requestId": {
           "type": "string",
@@ -288,9 +300,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         },
         "limit": {
           "type": "integer",
@@ -342,9 +358,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         },
         "cursor": {
           "type": "string",
@@ -396,9 +416,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         },
         "requestId": {
           "type": "string",
@@ -451,9 +475,13 @@
             2,
             3,
             4,
-            5
+            5,
+            6,
+            7,
+            8,
+            9
           ],
-          "description": "cc1 through cc5. Never guess a workspace or Agent."
+          "description": "cc1 through cc9. Never guess a workspace or Agent."
         },
         "requestId": {
           "type": "string",

@@ -64,7 +64,7 @@ export function createRoutes(auth: Auth, broker: TerminalBroker, control: Sessio
     }),
     route(ROUTES.sessions, 'GET', (_, __, url) => broker.sessions(uuid(url.searchParams.get('workspaceId')), uuid(url.searchParams.get('agentId')), url.searchParams.get('fresh') === 'true')),
     route(ROUTES.previews, 'GET', (request, _, url) => broker.sessionPreviews(uuid(url.searchParams.get('workspaceId')), uuid(url.searchParams.get('agentId')), url.searchParams.get('fresh') === 'true', request.signal)),
-    route(ROUTES.open, 'POST', (_, data) => broker.open({ workspaceId: uuid(data.workspaceId), agentId: uuid(data.agentId), slot: integer(data.slot, 1, 5) as Slot }, data.readonly === true, data.start === true, integer(data.cols ?? 100, 2, 500), integer(data.rows ?? 30, 2, 300))),
+    route(ROUTES.open, 'POST', (_, data) => broker.open({ workspaceId: uuid(data.workspaceId), agentId: uuid(data.agentId), slot: integer(data.slot, 1, 9) as Slot }, data.readonly === true, data.start === true, integer(data.cols ?? 100, 2, 500), integer(data.rows ?? 30, 2, 300))),
     route(ROUTES.stream, 'GET', (request, _, url) => broker.stream(uuid(url.searchParams.get('id')), request.signal)),
     route(ROUTES.terminalState, 'GET', (_, __, url) => broker.snapshot(uuid(url.searchParams.get('id')))),
     route(ROUTES.action, 'POST', (_, data) => broker.action(data as unknown as TerminalAction)),

@@ -20,7 +20,7 @@ export function SessionList({ workspace, agent, directory, initialSlot }: { work
     else setStartSession(session)
   }, [sessions, available, initialSlot])
   useEffect(() => { if (startSession) confirmation.current?.showModal(); else confirmation.current?.close() }, [startSession])
-  return <section className="dc-sessions"><div className="dc-section-heading"><h3>Claude Code 会话</h3></div><p className="dc-small dc-muted">固定 5 个槽位 · 已存在会话可直接打开控制台</p>
+  return <section className="dc-sessions"><div className="dc-section-heading"><h3>Claude Code 会话</h3></div><p className="dc-small dc-muted">固定 {SLOTS.length} 个槽位 · 已存在会话可直接打开控制台</p>
     {!available && <p className="dc-warning">工作区或 Agent 未在线，无法读取会话。</p>}{error && <p role="alert" className="dc-error">{error}{sessions ? '（暂显示上次成功读取的元数据）' : ''}</p>}
     <div className="dc-session-list">{SLOTS.map(slot => {
       const session = sessions?.find(value => value.slot === slot)

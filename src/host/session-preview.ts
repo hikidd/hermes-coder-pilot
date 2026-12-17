@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { SLOTS, type SessionPreview } from '../shared/contracts.ts'
+import { SLOTS, type SessionPreview, type Slot } from '../shared/contracts.ts'
 import type { Login } from './auth.ts'
 import { runProbe } from './coder-pty.ts'
 import { AppError } from './errors.ts'
@@ -7,7 +7,7 @@ import { quote, tmux, type TerminalConfig } from './session-discovery.ts'
 
 /** A bounded screen capture, never an attachment, input, resize or task-state probe. */
 export function previewCommand(config: TerminalConfig, nonce: string): string {
-  const body = `t(){ ${tmux(config)} "$@"; }; b(){ base64 | tr -d '\\r\\n'; }; printf '\\nDSH_PREVIEW_${nonce}\\n'; for n in 1 2 3 4 5; do s=${quote(config.sessionPrefix)}$n; t has-session -t "=$s" 2>/dev/null || continue; printf '%s|' "$n"; t display-message -p -t "=$s:" '#{pane_current_path}' 2>/dev/null | head -c 1024 | b; printf '|'; t display-message -p -t "=$s:" '#{window_activity}' 2>/dev/null | tr -d '\\r\\n'; printf '|'; v=$(t capture-pane -p -t "=$s:" -S -24 2>/dev/null); r=$?; printf '%s' "$v" | tail -c 3072 | b; printf '|%s\\n' "$r"; done; printf 'DSH_PREVIEW_END_${nonce}\\n'`
+  const body = `t(){ ${tmux(config)} "$@"; }; b(){ base64 | tr -d '\\r\\n'; }; printf '\\nDSH_PREVIEW_${nonce}\\n'; for n in ${SLOTS.join(' ')}; do s=${quote(config.sessionPrefix)}$n; t has-session -t "=$s" 2>/dev/null || continue; printf '%s|' "$n"; t display-message -p -t "=$s:" '#{pane_current_path}' 2>/dev/null | head -c 1024 | b; printf '|'; t display-message -p -t "=$s:" '#{window_activity}' 2>/dev/null | tr -d '\\r\\n'; printf '|'; v=$(t capture-pane -p -t "=$s:" -S -24 2>/dev/null); r=$?; printf '%s' "$v" | tail -c 3072 | b; printf '|%s\\n' "$r"; done; printf 'DSH_PREVIEW_END_${nonce}\\n'`
   return `sh -c ${quote(body)}`
 }
 export function parsePreviews(output: string, nonce: string): SessionPreview[] {
@@ -22,11 +22,11 @@ export function parsePreviews(output: string, nonce: string): SessionPreview[] {
     return Buffer.from(value, 'base64').toString('utf8').replace(/^�+/, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '').trim()
   }
   return rows.split('\n').map(line => {
-    const fields = line.split('|'), slot = Number(fields[0])
-    if (fields.length !== 5 || !SLOTS.includes(slot as 1) || seen.has(slot) || !/^\d*$/.test(fields[2]!) || !/^\d+$/.test(fields[4]!)) throw new AppError('preview_format', '终端快照格式不正确。', 502)
+    const fields = line.split('|'), slot = Number(fields[0]) as Slot
+    if (fields.length !== 5 || !SLOTS.includes(slot) || seen.has(slot) || !/^\d*$/.test(fields[2]!) || !/^\d+$/.test(fields[4]!)) throw new AppError('preview_format', '终端快照格式不正确。', 502)
     seen.add(slot)
     const seconds = Number(fields[2])
-    return { slot: slot as SessionPreview['slot'], directory: decode(fields[1]!, 1024), text: decode(fields[3]!, 3072), ...(seconds > 0 && Number.isSafeInteger(seconds) && seconds < 10_000_000_000 ? { activityAt: seconds * 1000 } : {}), ...(fields[4] !== '0' ? { error: '暂时无法截取终端输出。' } : {}) }
+    return { slot, directory: decode(fields[1]!, 1024), text: decode(fields[3]!, 3072), ...(seconds > 0 && Number.isSafeInteger(seconds) && seconds < 10_000_000_000 ? { activityAt: seconds * 1000 } : {}), ...(fields[4] !== '0' ? { error: '暂时无法截取终端输出。' } : {}) }
   })
 }
 export class SessionPreviews {

@@ -67,12 +67,13 @@ test('PTY URL uses UUID reconnect + same API origin; inputs cannot select a comm
 test('fixed tmux discovery/attach commands reject arbitrary slot and never use detach -d', () => {
   const config = configDefaults(); const command = attachCommand(config, 1, 'aabbcc', false)
   assert(command.includes('attach-session')); assert(!command.includes(' -d')); assert(!command.includes('cc1')); assert(!command.includes('cd --'))
-  assert.throws(() => attachCommand(config, 6 as 1, 'a', false)); assert.throws(() => configDefaults({ sessionPrefix: 'x;evil' }))
+  assert.throws(() => attachCommand(config, 10 as 1, 'a', false)); assert.throws(() => configDefaults({ sessionPrefix: 'x;evil' }))
   assert(discoveryCommand(config, 'abc').includes('pane_title')); assert(!discoveryCommand(config, 'abc').includes('capture-pane'))
 })
-test('five-slot framing decodes real titles and differentiates unavailable from absent', () => {
+test('nine-slot framing decodes real titles and differentiates unavailable from absent', () => {
   const b64 = Buffer.from('\x1b[31m标题\n').toString('base64')
-  const sessions = parseSessions(`noise\r\nDSH_BEGIN_abc\r\n1|1|2|${b64}|${b64}|${Buffer.from('claude').toString('base64')}\r\n2|0|0|||\r\n3|0|0|||\r\n4|0|0|||\r\n5|0|0|||\r\nDSH_END_abc`, 'abc')
-  assert.equal(sessions.length, 5); assert.equal(sessions[0]?.title, '标题'); assert.equal(sessions[0]?.attached, 2); assert.equal(sessions[1]?.exists, false)
+  const sessions = parseSessions(`noise\r\nDSH_BEGIN_abc\r\n1|1|2|${b64}|${b64}|${Buffer.from('claude').toString('base64')}\r\n2|0|0|||\r\n3|0|0|||\r\n4|0|0|||\r\n5|0|0|||\r\n6|0|0|||\r\n7|0|0|||\r\n8|0|0|||\r\n9|1|0|${b64}||\r\nDSH_END_abc`, 'abc')
+  assert.deepEqual(sessions.map(session => session.slot), [1, 2, 3, 4, 5, 6, 7, 8, 9]); assert.equal(sessions[0]?.title, '标题'); assert.equal(sessions[0]?.attached, 2); assert.equal(sessions[1]?.exists, false)
+  assert.equal(sessions.at(-1)?.title, '标题'); assert.equal(sessions.at(-1)?.exists, true)
   assert.throws(() => parseSessions('garbage', 'abc')); assert.throws(() => parseSessions('DSH_BEGIN_x\nERROR:no_tmux\nDSH_END_x', 'x'))
 })

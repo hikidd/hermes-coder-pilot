@@ -14,7 +14,7 @@ export interface Delivery {
 interface Lease { handle: Promise<TerminalHandle>; until: number; target: Target }
 interface RequestRecord { fingerprint: string; result: Promise<Delivery>; until: number; settled: boolean }
 export function targetOf(args: { workspaceId: unknown; agentId: unknown; slot: unknown }): Target {
-  return { workspaceId: uuid(args.workspaceId), agentId: uuid(args.agentId), slot: integer(args.slot, 1, 5) as Slot }
+  return { workspaceId: uuid(args.workspaceId), agentId: uuid(args.agentId), slot: integer(args.slot, 1, 9) as Slot }
 }
 export class SessionControl {
   private leases = new Map<string, Lease>()

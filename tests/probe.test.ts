@@ -1,3 +1,4 @@
+import { SLOTS } from '../src/shared/contracts.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -10,12 +11,12 @@ import { SessionDiscovery, configDefaults, parseSessions } from '../src/host/ses
 import type { Login } from '../src/host/auth.ts'
 import { AGENT, WORKSPACE, startMock, TEST_TOKEN } from './fixtures/mock-coder.ts'
 const nonce = 'aabbcc'
-const frame = (id = nonce) => `DSH_BEGIN_${id}\n${[1, 2, 3, 4, 5].map(slot => `${slot}|0|0|||`).join('\n')}\nDSH_END_${id}\n`
+const frame = (id = nonce) => `DSH_BEGIN_${id}\n${SLOTS.map(slot => `${slot}|0|0|||`).join('\n')}\nDSH_END_${id}\n`
 const command = `fixed synthetic probe DSH_END_${nonce}`
 test('probe requests buffered; complete output followed immediately by normal close succeeds without input', async t => {
   const mock = await startMock({ probeFrames: id => [frame(id)] }); t.after(() => mock.close())
   const output = await runProbe(new CoderApi(mock.url, TEST_TOKEN), AGENT, command, `DSH_END_${nonce}`)
-  assert.equal(parseSessions(output, nonce).length, 5)
+  assert.equal(parseSessions(output, nonce).length, 9)
   assert.deepEqual(mock.ptyRequests, [{ agentId: AGENT, backendType: 'buffered' }])
   assert.equal(mock.commands.length, 1); assert.equal(mock.messages.length, 0)
 })
@@ -23,7 +24,7 @@ test('probe preserves split UTF-8 and split end marker across individual WebSock
   const content = Buffer.from('环境启动提示\n' + frame())
   const mock = await startMock({ probeFrames: () => Array.from(content, byte => Buffer.from([byte])) }); t.after(() => mock.close())
   const output = await runProbe(new CoderApi(mock.url, TEST_TOKEN), AGENT, command, `DSH_END_${nonce}`)
-  assert.equal(output, content.toString('utf8').trimEnd()); assert.equal(parseSessions(output, nonce).length, 5)
+  assert.equal(output, content.toString('utf8').trimEnd()); assert.equal(parseSessions(output, nonce).length, 9)
 })
 test('partial output with a normal close remains an error without revealing output or close reason', async t => {
   const content = 'private-title-and-token\nDSH_BEGIN_aabbcc\n1|0|0|||\nDSH_END_aabb'
@@ -47,7 +48,7 @@ test('three concurrent agents are isolated: one partial probe cannot contaminate
   const discovery = new SessionDiscovery(configDefaults())
   const results = await Promise.allSettled(agents.map(agent => discovery.list(login, agent)))
   assert.deepEqual(results.map(value => value.status), ['fulfilled', 'rejected', 'fulfilled'])
-  for (const index of [0, 2]) { const result = results[index]!; assert(result.status === 'fulfilled'); assert.equal(result.value.length, 5) }
+  for (const index of [0, 2]) { const result = results[index]!; assert(result.status === 'fulfilled'); assert.equal(result.value.length, 9) }
   assert.equal(mock.ptyRequests.filter(value => value.agentId === agents[1]).length, 2, 'Only the existing single retry is allowed')
   assert(mock.ptyRequests.every(value => value.backendType === 'buffered')); assert.equal(mock.messages.length, 0)
 })
@@ -108,7 +109,7 @@ test('failed metadata reads retry once and a later fresh request recovers', asyn
   await assert.rejects(broker.sessions(WORKSPACE, AGENT), error => error instanceof AppError && error.code === 'probe_closed' && /未收到输出；WebSocket 1000/.test(error.message))
   assert.equal(mock.commands.filter(command => command.includes('DSH_END_')).length, 2)
   fail = false
-  assert.equal((await broker.sessions(WORKSPACE, AGENT, true)).length, 5)
+  assert.equal((await broker.sessions(WORKSPACE, AGENT, true)).length, 9)
   assert.equal(mock.commands.filter(command => command.includes('DSH_END_')).length, 3); assert.equal(mock.messages.length, 0)
 })
 test('concurrent and cached metadata reads share one probe', async t => {

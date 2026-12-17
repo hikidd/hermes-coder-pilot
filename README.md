@@ -5,7 +5,7 @@
 - GitHub 仓库：`hikidd/hermes-coder-pilot`
 - Hermes 插件 ID：`coder-pilot`，页面：`/coder-pilot`
 - 默认 `main` 的根目录就是可安装的 Hermes 插件，源码与预构建产物同分支。历史 `release` 和 `dist` 分支保留用于兼容旧链接，不再更新。
-- 支持查看 Coder 工作区、接入 cc1～cc5 会话、派发任务、读取终端、传递文件，以及显式启动和停止会话。
+- 支持查看 Coder 工作区、接入 cc1～cc9 会话、派发任务、读取终端、传递文件，以及显式启动和停止会话。
 
 ## 安装
 
@@ -18,7 +18,7 @@ hermes plugins enable coder-pilot
 
 默认安装跟踪 Git 分支，不使用独立更新源；若要固定到正式发行版本，可在安装命令中加 `--ref <版本标签或提交 SHA>`。也可下载 GitHub Release 的 `coder-pilot-<版本>.tar.gz` 和 `.sha256`，在同一目录用 `sha256sum -c` 校验后解压到目标 profile 的 `plugins` 目录，使 `plugin.yaml` 位于 `<Hermes home>/plugins/coder-pilot/`，再启用插件。安装不需要运行 `npm install`。
 
-运行需要支持统一插件包和 Desktop SDK 的 Hermes、Node `>=24.9.0` 和宿主提供的 Python Web 依赖。远端工作区需要 Coder Linux Agent、tmux 和现有 cc1～cc5 启动器。Python 桥接的 Unix HTTP 连接池在 `httpx==0.28.1` / `httpcore==1.0.9` 上验证，无法确认对端身份时不会回退到未验证传输。
+运行需要支持统一插件包和 Desktop SDK 的 Hermes、Node `>=24.9.0` 和宿主提供的 Python Web 依赖。远端工作区需要 Coder Linux Agent、tmux 和现有 cc1～cc9 启动器。Python 桥接的 Unix HTTP 连接池在 `httpx==0.28.1` / `httpcore==1.0.9` 上验证，无法确认对端身份时不会回退到未验证传输。
 
 原生 Windows 网关需在实际运行 Hermes 的 Python 环境中执行 `python -m pip install psutil`。如果网关未从 `PATH` 找到 Node，请将 `HERMES_CODER_NODE` 指向 `node.exe`。Windows 私有核心仅监听 `127.0.0.1` 的临时端口，运行目录需要支持 Windows ACL。
 

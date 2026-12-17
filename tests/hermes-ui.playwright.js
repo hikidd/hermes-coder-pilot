@@ -53,7 +53,7 @@ async page => {
   const workspaces = await tool('coder_list_workspaces')
   check(workspaces.workspaces?.length === 3, '原生工具列出工作区')
   const sessions = await tool('coder_list_sessions', { workspaceId: target.workspaceId, agentId: target.agentId })
-  check(sessions.sessions?.length === 5, '原生工具列出五槽')
+  check(sessions.sessions?.length === 9 && sessions.sessions[8]?.slot === 9, '原生工具列出九个槽位')
   const started = await tool('coder_start_session', target)
   check(started.session?.exists === true && started.session.slot === 1, '原生工具复用指定已有槽位')
 
@@ -176,6 +176,11 @@ async page => {
   check(loggedOut.error?.code === 'login_required', '退出登录使工具登录失效')
   check(await page.locator('input[type=password]').inputValue() === '', '退出后前端不保留 Token')
   await login()
+  await page.locator('.dc-tone-workspaces').click()
+  const slots = page.getByLabel('terminal-lab 的会话槽位', { exact: true })
+  await slots.getByRole('button', { name: /^terminal-lab cc9 / }).waitFor()
+  check(await slots.getByRole('button').count() === 9, '工作区入口显示 cc1～cc9')
+  check(await page.locator('.dc-workbench').evaluate(node => node.scrollWidth <= node.clientWidth + 1), '390px 容器九槽入口无横向溢出')
   check(errors.length === 0, '浏览器无未处理 JavaScript 错误')
   return { passed: results.length, results, pageErrors: errors }
 }

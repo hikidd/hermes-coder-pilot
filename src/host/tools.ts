@@ -1,3 +1,4 @@
+import { SLOTS } from '../shared/contracts.ts'
 import { SessionControl, targetOf } from './session-control.ts'
 import { AppError, publicError } from './errors.ts'
 import { TERMINAL_KEYS, type OutputView } from './terminal-output.ts'
@@ -10,7 +11,7 @@ const attachmentDownload = '附件受密码保护，链接 15 分钟后过期，
 const targetParameters = {
   workspaceId: { type: 'string', required: true, description: 'Exact workspace UUID returned by coder_list_workspaces.' },
   agentId: { type: 'string', required: true, description: 'Exact Agent UUID belonging to that workspace.' },
-  slot: { type: 'integer', required: true, enum: [1, 2, 3, 4, 5], description: 'cc1 through cc5. Never guess a workspace or Agent.' },
+  slot: { type: 'integer', required: true, enum: SLOTS, description: 'cc1 through cc9. Never guess a workspace or Agent.' },
 } as const
 const requestParameter = { type: 'string', required: true, description: 'Unique request ID, 8–100 letters/digits/_/-. Reuse it only to inspect the same request; unknown deliveries must never be resubmitted under a new ID.' } as const
 type Parameter = { readonly type: string; readonly required?: boolean; readonly description?: string; readonly enum?: readonly (string | number)[] }
@@ -39,7 +40,7 @@ function createTools(control: SessionControl, terminals = true): Tool[] {
       search: { type: 'string', description: 'Workspace search text; default empty.' }, offset: { type: 'integer', description: 'Pagination offset, 0–100000; default 0.' },
       scope: { type: 'string', enum: ['mine', 'all'], description: 'mine (default) includes owned workspaces and those shared with the current user or their groups; all includes every accessible workspace.' },
     }, (args, _owner, signal) => control.workspaces(String(args.search ?? '').slice(0, 200), Number(args.offset ?? 0), signal, (args.scope ?? 'mine') as 'mine' | 'all')),
-    tool('coder_list_sessions', '查询明确选定的 Coder 工作区和 Agent 中 cc1～cc5 的元数据及 Hermes 默认控制权限。不启动或附着会话；标题不代表可靠的任务状态。', {
+    tool('coder_list_sessions', '查询明确选定的 Coder 工作区和 Agent 中 cc1～cc9 的元数据及 Hermes 默认控制权限。不启动或附着会话；标题不代表可靠的任务状态。', {
       workspaceId: targetParameters.workspaceId, agentId: targetParameters.agentId,
     }, (args, _owner, signal) => control.sessions(String(args.workspaceId), String(args.agentId), signal)),
     tool('coder_start_session', '仅在用户要求时启动指定 cc 槽位，已有会话则复用。可能启动计费的 Claude 会话。Hermes 默认始终允许控制，无需授权或取得控制权；随后调用 coder_read_output 读取屏幕后可直接发送任务，连接成功不表示任务已就绪。', targetParameters,

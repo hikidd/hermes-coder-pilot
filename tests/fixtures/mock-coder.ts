@@ -1,3 +1,4 @@
+import { SLOTS } from '../../src/shared/contracts.ts'
 import { initPacket, readInitOnce } from './coder-init.ts'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
@@ -74,7 +75,7 @@ export async function startMock(options: { port?: number; realPty?: boolean; pty
     }
     const attachmentProbe = command.match(/DSH_ATTACHED_END_([a-f\d]+)/)
     if (attachmentProbe) {
-      const slot = Number(command.match(/claude-([1-5])/)?.[1] ?? 1)
+      const slot = Number(command.match(/claude-([1-9])/)?.[1] ?? 1)
       const candidates = options.tmuxSockets ?? ['default']
       const attached = [...terminalSockets].some(([socket, current]) => current === slot && socket.readyState === socket.OPEN)
       const result = attached && startedSlots.has(slot) && candidates.length === 1 ? `SOCKET:${candidates[0]}` : 'ERROR:tmux'
@@ -93,7 +94,7 @@ export async function startMock(options: { port?: number; realPty?: boolean; pty
     }
     const stopProbe = command.match(/DSH_STOP_END_([a-f\d]+)/)
     const kill = command.match(/DSH_KILL_END_([a-f\d]+)/)
-    const slot = Number(command.match(/claude-([1-5])/)?.[1] ?? 1)
+    const slot = Number(command.match(/claude-([1-9])/)?.[1] ?? 1)
     if (stopProbe) {
       if (options.stopProbeFrames) { for (const frame of options.stopProbeFrames(stopProbe[1]!, slot)) ws.send(frame) }
       else ws.send(`\nDSH_STOP_${stopProbe[1]}\n${startedSlots.has(slot) ? `SESSION:23456|$${slot}|1700000000` : 'ABSENT'}\nDSH_STOP_END_${stopProbe[1]}\n`)
@@ -109,10 +110,10 @@ export async function startMock(options: { port?: number; realPty?: boolean; pty
     if (probe && probeCloses > 0) { --probeCloses; ws.close(); return }
     if (probe && options.probeFrames) { for (const frame of options.probeFrames(probe[1]!, agentId)) ws.send(frame); ws.close(1000, 'synthetic probe finished'); return }
     if (probe) {
-      const rows = [1, 2, 3, 4, 5].map(slot => startedSlots.has(slot) ? `${slot}|1|1|${b64(slot === 1 ? '⏳ | 1 | 终端交互验证' : `测试启动 cc${slot}`)}|${b64('✳ 终端交互验证')}|${b64('fixture')}` : `${slot}|0|0|||`)
+      const rows = SLOTS.map(slot => startedSlots.has(slot) ? `${slot}|1|1|${b64(slot === 1 ? '⏳ | 1 | 终端交互验证' : `测试启动 cc${slot}`)}|${b64('✳ 终端交互验证')}|${b64('fixture')}` : `${slot}|0|0|||`)
       ws.send(`\r\nDSH_BEGIN_${probe[1]}\r\n${rows.join('\r\n')}\r\nDSH_END_${probe[1]}\r\n`); ws.close(1000); return
     }
-    const launch = command.match(/(?:exec|eval) cc([1-5])/); if (launch) startedSlots.add(Number(launch[1]))
+    const launch = command.match(/(?:exec|eval) cc([1-9])/); if (launch) startedSlots.add(Number(launch[1]))
     if (cleanup) { ws.send(`DSH_CLEAN_${cleanup[1]}`); return }
     const nonce = command.match(/DSH_([a-f\d]+):/)
     terminalSockets.set(ws, slot); ws.once('close', () => terminalSockets.delete(ws))
