@@ -39,8 +39,9 @@ bridge, identity, cron = _package_module.bridge, _package_module.identity, _pack
 router = APIRouter()
 PREFIX = "/api/plugins/coder-pilot/"
 CRON_ROUTES = {"cron/grants": "GET", "cron/preview": "POST", "cron/grant": "POST", "cron/revoke": "POST"}
+KANBAN_ROUTES = {"kanban/grants": "GET", "kanban/grant": "POST", "kanban/revoke": "POST"}
 METHODS = {
-    **CRON_ROUTES,
+    **CRON_ROUTES, **KANBAN_ROUTES,
     "state": "GET", "login": "POST", "logout": "POST",
     "workspaces": "GET", "workspace": "GET", "workspace/action": "POST", "workspace/operation": "GET",
     "sessions": "GET", "previews": "GET", "terminal/open": "POST", "terminal/stream": "GET", "terminal/state": "GET",
@@ -81,6 +82,9 @@ async def proxy(path: str, request: Request):
                 raise bridge.BridgeError("invalid_json", "请求不是有效 JSON。", 400) from None
         if path in CRON_ROUTES:
             return JSONResponse(cron.manage(scope, path.removeprefix("cron/"), payload),
+                                headers={"Cache-Control": "no-store"})
+        if path in KANBAN_ROUTES:
+            return JSONResponse(cron.manage_kanban(scope, path.removeprefix("kanban/"), payload),
                                 headers={"Cache-Control": "no-store"})
         client, upstream = await bridge.open_response(scope, request.method, PREFIX + path,
                                                       bytes(body), request.url.query)

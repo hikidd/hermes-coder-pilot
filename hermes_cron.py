@@ -1,4 +1,4 @@
-"""Hermes 原生调度的单任务授权。宿主运行身份和 owner 的授权分别校验。"""
+"""Hermes 定时任务与看板 worker 授权。分别校验宿主运行身份和 owner 授权。"""
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
@@ -190,6 +190,9 @@ def _ensure_grant_schema(db):
         if not any(row["name"] == "scope_type" for row in db.execute("PRAGMA table_info(grants)")):
             db.execute("ALTER TABLE grants ADD COLUMN scope_type TEXT NOT NULL DEFAULT 'single-target'")
         db.commit()
+    db.execute("""CREATE TABLE IF NOT EXISTS kanban_grants (
+        profile TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        updated_at TEXT NOT NULL)""")
 
 
 def _job(scope, job_id):
@@ -304,12 +307,88 @@ def _authorized(execution, snapshot):
     return scope
 
 
+def manage_kanban(scope, action, args):
+    """只接收 Dashboard 的已认证 scope，授权范围固定为当前 profile。"""
+    if bridge.IS_WINDOWS:
+        raise _error("kanban_host_unsupported", "当前平台不支持 CoderPilot 看板授权。", 409)
+    if not isinstance(args, dict) or args:
+        raise _error("invalid_args", "看板授权接口只接受空 JSON 对象。", 400)
+    with _db(scope.home) as db:
+        if action in ("grant", "revoke"):
+            db.execute("""INSERT INTO kanban_grants (profile, enabled, updated_at) VALUES (?, ?, datetime('now'))
+                          ON CONFLICT(profile) DO UPDATE SET enabled=excluded.enabled, updated_at=excluded.updated_at
+                          WHERE kanban_grants.enabled != excluded.enabled""", (scope.profile, action == "grant"))
+        row = db.execute("SELECT enabled, updated_at FROM kanban_grants WHERE profile=?", (scope.profile,)).fetchone()
+    return {"profile": scope.profile, "enabled": bool(row and row["enabled"]),
+            "updatedAt": row["updated_at"] if row else None}
+
+
+def _unbound_session():
+    try:
+        from gateway.session_context import bound_session_key
+        return not bound_session_key()
+    except (ImportError, AttributeError):
+        return False
+
+
+def _kanban_profile(value, resolve_profile_env):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("缺少看板任务 profile。")
+    path = Path(value)
+    return (path if path.is_absolute() else Path(resolve_profile_env(value))).resolve()
+
+
+def _kanban_scope():
+    if bridge.IS_WINDOWS:
+        return None
+    try:
+        from gateway.session_policy import active_policy
+
+        policy = active_policy()
+        if policy is None or policy.source != "kanban" or policy.platform != "cli":
+            return None
+        context = json.loads(policy.kanban_json)
+        db_path, task_id, run_id, claim_lock, launch_profile = (
+            context[key] for key in ("db", "task_id", "run_id", "claim_lock", "profile"))
+        if (not all(isinstance(value, str) and value.strip() for value in (db_path, task_id, claim_lock))
+                or type(run_id) is not int or run_id <= 0):
+            return None
+
+        from hermes_cli.profiles import resolve_profile_env
+
+        home, profile, principal = identity._host_identity()
+        if _kanban_profile(launch_profile, resolve_profile_env) != home:
+            return None
+        # 启动策略来自 gateway，任务状态和领取凭据仍须在每次调用时重新核对。
+        path = Path(db_path)
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            task = db.execute("SELECT status, current_run_id, claim_lock, assignee FROM tasks WHERE id=?",
+                              (task_id,)).fetchone()
+        if (task is None or task[:3] != ("running", run_id, claim_lock)
+                or _kanban_profile(task[3], resolve_profile_env) != home):
+            return None
+        with _db(home) as db:
+            grant = db.execute("SELECT enabled FROM kanban_grants WHERE profile=?", (profile,)).fetchone()
+        if grant is None or grant["enabled"] != 1:
+            return None
+        # 保留当前 profile 的 Coder 登录，用看板库和任务标识隔离工具请求所有者。
+        return bridge.Scope(home, profile, principal, "hermes-kanban:" + _digest([db_path, task_id]))
+    except (ImportError, AttributeError, KeyError, TypeError, ValueError, OSError,
+            RuntimeError, sqlite3.Error, bridge.BridgeError):
+        return None
+
+
 async def call(name, args, kwargs, current, snapshot):
     execution = current() if current is not None else None
-    if execution is None:
-        if _bound_cron():
-            raise _error("owner_required", "该 Hermes 调度调用没有可信运行身份。")
-        scope = identity.tool_scope(kwargs)
-    else:
+    if execution is not None:
         scope = _authorized(execution, snapshot)
+    elif _bound_cron():
+        raise _error("owner_required", "该 Hermes 调度调用没有可信运行身份。")
+    elif _unbound_session():
+        scope = _kanban_scope()
+        if scope is None:
+            raise _error("owner_required", "工具必须从已绑定的 Hermes 会话调用。")
+    else:
+        scope = identity.tool_scope(kwargs)
     return await bridge.call_tool(scope, name, args)
