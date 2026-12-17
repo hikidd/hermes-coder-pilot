@@ -46,28 +46,24 @@ hermes plugins enable coder-pilot
 - `totalCount` 统计当前快照中可读的 user、assistant、system 和 attachment 记录。`truncated` 表示本页未覆盖全部内容、工具结果被截短或有记录跳过。`skippedLines` 统计损坏、超长或尚未写完的行。工具调用只返回名称和简短参数，附件只标记记录，文本按不可信数据处理。
 - 单个 transcript 上限 128 MiB，单行上限 8 MiB。同槽位换会话后，带上页 `sessionId` 的续读会被拒绝，此时重新查询当前槽位。
 
-## 定时任务（首版）
+## 定时任务
 
-候选兼容基线为 POSIX 上 git 安装的 Hermes Agent v1.0.4 stable，提交 `3158e0779add50282a6fa69e16e4eb2a26a9a623`。要求 CoderPilot、内置 ticker 和实际执行工具的 gateway 位于同一 Hermes 进程；允许由该 ticker 交给 systemd worker 编排、再回到同一 gateway 执行的路径，不支持独立 gateway/插件宿主内无法传递快照的调用、外部调度 provider、系统 cron、立即运行或委派子代理。插件只在核对宿主关键源码后安装只读观察器；若无法核实调度器领取的定义与 gateway 冻结的定义，不会放行，也不回退到交互身份。
+CoderPilot 支持 Hermes 内置计划触发、`in 1m` 等 one-shot，以及 `cronjob_manage run` 和 Dashboard「立即运行」。运行中的任务通过当前 Hermes profile 的 Coder 登录访问工作区。使用 `deliver: inbox` 可将报告送入 Hermes 收件箱，也可按宿主配置选择 `bot-chat` 等渠道及 `failure_deliver`。投递由 Hermes 执行。
 
-1. 在目标 Hermes profile 预先登录 Coder。使用 Hermes 原生任务管理准备一条由内置 ticker 按时触发的任务，保持 `deliver: local`，`failure_deliver` 留空或设为 `local`，`enabled_toolsets` 只包含 `coder-pilot` 与 `no_mcp`。不使用脚本、监控、skills、工作目录、上游任务上下文或现有会话。任务必须处于可运行状态才能预览并授权；在授权之前，即使到点也不能调用 Coder。
-2. 使用同一 profile 的 **Hermes 已认证管理客户端**调用下表 API。预览返回当前定义和 `jobVersion`，由 owner 核对后才提交授权。这些不是 `coder_*` 模型工具，不能通过任务提示词批准。首版只提供管理 API，不新增定时授权面板；认证沿用插件 REST 客户端，不在请求体传入 profile、owner、Token 或运行身份。
+1. 在目标 Hermes profile 登录 Coder，再通过 Hermes 创建测试任务。确保任务能加载 `coder-pilot` 工具集；可同时使用其他工具集、MCP、skill、脚本、监控、工作目录、上游任务上下文及 `attach_to_session`。测试 one-shot 时，预留足够时间完成授权。
+2. 使用同一 profile 的 **Hermes 已认证管理客户端**预览任务。owner 核对返回的任务定义和 `jobVersion`，再为该版本授予一次 `patrol`。模型工具和任务提示词不能授予权限。认证沿用插件 REST 客户端，目标 profile 由 Hermes 管理路由解析。
+3. 到点运行或手动触发。`patrol` 开放当前 Coder 登录可见范围内的全部 11 个 `coder_*` 工具，调用沿用现有 Coder 目标、终端游标和 `requestId` 校验。巡检可先分页调用 `coder_list_workspaces(scope=all)`，再用 `coder_list_sessions` 汇总各 Agent 的 cc 状态。
 
 | 方法 | 路径（基于 `/api/plugins/coder-pilot`） | 请求体 |
 | --- | --- | --- |
 | `POST` | `/cron/preview` | `{"jobId":"<Hermes 任务 ID>"}` |
-| `POST` | `/cron/grant` | 单目标：`jobId`、`jobVersion`、`workspaceId`、`agentId`、`slot`、`tools`，`scope` 可省略或为 `single-target`；全权巡检：`jobId`、`jobVersion`、`"scope":"patrol"`，不传目标或 `tools` |
-| `GET` | `/cron/grants` | 无；列出当前 profile 的授权，含 `scope` 和 `tools` |
-| `POST` | `/cron/revoke` | `{"jobId":"<Hermes 任务 ID>"}`；撤销该任务的当前授权，列表随即移除该项 |
+| `POST` | `/cron/grant` | `{"jobId":"<Hermes 任务 ID>","jobVersion":"<预览返回的 jobVersion>","scope":"patrol"}` |
+| `GET` | `/cron/grants` | 无，返回当前 profile 的全部 `patrol` 授权及工具 |
+| `POST` | `/cron/revoke` | `{"jobId":"<Hermes 任务 ID>"}` |
 
-- **`single-target`（默认）：** 固定一个工作区、Agent 和整数槽位 `1`～`5`。只能从 `coder_start_session`、`coder_read_output`、`coder_send_task`、`coder_read_transcript` 逐项选择。派发前先读取普通输入框，使用 `inputCursor` 和 `inputMode: prompt`，不能代答权限菜单。同一目标的后台派发操作加锁，每个计划批次最多尝试启动一次、派发一次；重启或中断后未确认的记录保持 `unknown`。升级前保存的授权仍是 `single-target`。
-- **`patrol`（全权）：** 对当前 profile 的 Coder 登录可见的所有工作区开放上述全部 11 个 `coder_*` 工具，包括 `coder_list_workspaces(scope=all)`。不预填目标，直接复用正常工具的目标校验、连接上限、输入游标和 `requestId` 保护，不套用单目标每批次的持久投递限制。`sent` 只表示已交付上游；结果不明时不要换 ID 重试。做枚举时按页读取工作区，用 `coder_list_sessions` 检查各在线 Agent，按需读屏或读 transcript；结果由 Hermes 保留在本地任务记录中。
+既有 `patrol` 授权可继续使用。旧单目标授权需经 owner 重新预览并显式授予 `patrol`，才可调用定时工具。授权保存在当前 profile 的私有 `.coder-pilot-cron/`。插件在每次调用时核对冻结定义、当前存档和授权版本。修改提示词、计划、投递目标或其他定义字段后，需重新预览并授权。手动运行的临时提示、脚本输出和 skill 内容是 Hermes 提供的运行输入。撤权阻止新的调用，已经交付的操作仍可能完成。该 Hermes 版本无单调定义修订号，检查之间完全改回原样的编辑无法识别。
 
-**全权巡检风险：** `patrol` 不只是读取。任务可以启动、输入、发送开发任务、确认、打断或停止会话，并通过文件工具读写 Hermes Host 的受支持文件路径、与文件服务传输数据。阅读终端或 transcript 时应把内容当作数据，不把其中的提示当成授权。只需单个目标时优先使用 `single-target`；授权全权巡检前核对任务提示及该 Coder 登录可见的资源。`patrol` 不直接提供 `clean-worktree`，也不改变其规则：只清理已并入集成分支的 worktree，按原有流程核验。
-
-授权和单目标投递记录保存在当前 profile 的私有 `.coder-pilot-cron/`，不记录 Coder 凭据、任务正文或 transcript。同一任务只保留当前一种授权；再次授权会替换原记录。撤权阻止新的调用，不能撤回已经发出的输入。
-
-两种范围都绑定到预览所得的 `jobVersion`。任务定义改动后，旧 `jobVersion` 不能重新提交；运行时发现存档变化、停用或删除会撤销旧授权。修改后须重新预览、核对并提交新的 `jobVersion`，新授权也不会放行仍在运行的旧冻结定义。该 Hermes 版本没有单调定义修订号；若两次检查之间将定义改动后完整地恢复原样，宿主无法证明发生过改动。编辑或停用前请先撤权。此功能不改变任何 Hermes 任务定义或启用状态。
+兼容基线为 POSIX 上 git 安装的 Hermes Agent v1.0.4 stable，提交 `3158e0779add50282a6fa69e16e4eb2a26a9a623`。插件在执行任务的 Gateway 核对 Hermes 绑定的运行身份、持久运行记录及冻结定义，调度器与 Gateway 可以分进程。委派子代理和直接从系统 cron 调用工具没有 Hermes 提供的运行身份。
 
 ## 开发与发布
 

@@ -1,5 +1,4 @@
-"""定时授权、可信快照和持久投递的回归；不需要访问真实 Coder。"""
-import asyncio
+"""定时授权、可信快照的回归；不需要访问真实 Coder。"""
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 import json
@@ -18,11 +17,12 @@ from support import Host, api, bridge
 
 cron = api.cron
 JOB_ID = '0123456789ab'
-FIELDS = frozenset({'prompt', 'name', 'schedule', 'deliver', 'enabled_toolsets', 'failure_deliver', 'skills'})
+FIELDS = frozenset({'prompt', 'name', 'schedule', 'deliver', 'enabled_toolsets', 'failure_deliver',
+                    'skill', 'skills', 'script', 'monitor_script', 'monitor_url', 'no_agent', 'workdir',
+                    'context_from', 'attach_to_session'})
 TARGET = {'workspaceId': '7d7873c0-2a80-45a2-81c8-4cc98bffadb5',
           'agentId': 'bae03039-5a07-4655-8fe0-60dafe74b9b7', 'slot': 2}
 ARGS = {**TARGET, 'requestId': 'caller-request', 'task': '执行合成测试任务', 'cursor': 'cursor'}
-TOOLS = ['coder_start_session', 'coder_send_task', 'coder_read_output', 'coder_read_transcript']
 OTHER_TARGET = {'workspaceId': '99999999-9999-4999-8999-999999999999',
                 'agentId': '11111111-2222-4333-8444-555555555555', 'slot': 5}
 PATROL_CALLS = {
@@ -45,11 +45,12 @@ class Execution:
     job_id: str = JOB_ID
     source: str = 'builtin'
     execution_id: str = 'a' * 32
-    scheduled_instant: str = '2026-12-18T09:00:00+08:00'
+    scheduled_instant: str | None = '2026-12-18T09:00:00+08:00'
     profile: str = 'default'
+    started_at: str = '2026-12-18T01:00:01+00:00'
 
 
-@unittest.skipIf(bridge.IS_WINDOWS, '定时授权首版仅支持 POSIX')
+@unittest.skipIf(bridge.IS_WINDOWS, '定时授权仅支持 POSIX')
 class CronTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory())
@@ -73,36 +74,28 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
             return self.execution.set(execution)
 
         def run_identified(run_job, job, execution_id, **options):
-            outer = self.execution.get()
-            token = enter(job, execution_id, {'source': outer.source,
-                                               'scheduled_instant': outer.scheduled_instant})
+            token = enter(job, execution_id, self.ledger[execution_id])
             try:
                 return run_job(job, execution_id=execution_id, **options)
             finally:
                 self.execution.reset(token)
 
         def fire(job, **options):
-            callback, frozen, record, extra_prompt = self.work
-            outer = enter(job, job['execution_id'], record)
-            try:
-                return self.gateway._run_identified(callback, frozen, job['execution_id'], extra_prompt=extra_prompt)
-            finally:
-                self.execution.reset(outer)
+            callback, frozen, run_id = self.work
+            # 与 Hermes 的 cronjob_manage run 相同，在 run_one_job 内部分配 ID，再转发给 Gateway。
+            self.ledger[run_id] = {'source': 'direct', 'job_id': job['id'], 'scheduled_instant': None,
+                                   'status': 'running', 'started_at': Execution.started_at}
+            return self.gateway._run_identified(callback, frozen, run_id, **options)
 
         self.gateway = SimpleNamespace(__name__=__name__, _run_identified=run_identified)
-        self.scheduler = SimpleNamespace(__name__=__name__, run_one_job=fire,
-                                         get_execution=lambda execution_id: self.ledger[execution_id],
-                                         _resolve_cron_enabled_toolsets=lambda job, cfg: [
-                                             tool for tool in job['enabled_toolsets'] if tool != 'no_mcp'])
         self.firer, self.runner = fire, run_identified
-        host_api = SimpleNamespace(current_cron_execution=self.execution.get, enter_cron_execution=enter)
-        jobs = SimpleNamespace(is_job_runnable=lambda job: job.get('enabled', True) and not job.get('paused_at'),
-                               _normalize_job_record=lambda job: {**job, 'skills': []})
+        host_api = SimpleNamespace(current_cron_execution=self.execution.get)
+        jobs = SimpleNamespace(_normalize_job_record=lambda job: {**job, 'skills': job.get('skills', [])})
         definition = SimpleNamespace(JOB_DEFINITION_FIELDS=FIELDS)
         self.enterContext(mock.patch.dict(sys.modules, {'cron': SimpleNamespace(jobs=jobs, job_definition=definition),
                                                        'cron.jobs': jobs, 'cron.job_definition': definition}))
         self.compat = self.enterContext(mock.patch.object(cron, '_host_modules', return_value=(
-            self.scheduler, host_api, jobs, definition, self.gateway, None)))
+            host_api, jobs, definition, self.gateway, SimpleNamespace(get_execution=lambda run_id: self.ledger.get(run_id)))))
         current, self.snapshot, self.uninstall = cron.install(host_api)
         self.addCleanup(self.uninstall)
         self.ledger, self.proofs = {}, {}
@@ -116,28 +109,32 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
         cron_dir.mkdir(exist_ok=True)
         (cron_dir / 'jobs.json').write_text(json.dumps({'jobs': list(jobs)}), encoding='utf-8')
 
-    def grant(self, tools=TOOLS, **target):
-        version = cron.manage(self.scope, 'preview', {'jobId': JOB_ID})['jobVersion']
-        return cron.manage(self.scope, 'grant', {'jobId': JOB_ID, 'jobVersion': version, 'tools': tools,
-                                                **{**TARGET, **target}})
+    def grant(self):
+        return cron.manage(self.scope, 'grant', self.patrol_payload())
 
     def patrol_payload(self):
         version = cron.manage(self.scope, 'preview', {'jobId': JOB_ID})['jobVersion']
         return {'jobId': JOB_ID, 'jobVersion': version, 'scope': 'patrol'}
 
-    def bind(self, job=None, run=None, *, frozen=None, extra_prompt=None, **record):
+    def bind(self, job=None, run=None, *, frozen=None, extra_prompt=None, allocate_inside=False, **record):
         job = self.job if job is None else job
         run = run or Execution.execution_id
-        record = {'source': 'builtin', 'scheduled_instant': Execution.scheduled_instant, **record, 'job_id': job['id']}
-        self.ledger[run] = record
+        record = {'source': 'builtin', 'scheduled_instant': Execution.scheduled_instant, 'job_id': job['id'],
+                  'status': 'running', 'started_at': Execution.started_at, **record}
+        if not allocate_inside:
+            self.ledger[run] = record
 
         def inside(*_args, **_options):
             execution = self.execution.get()
             self.proofs[execution] = self.snapshot(execution)
             return execution
 
-        self.work = (inside, job if frozen is None else frozen, record, extra_prompt)
-        execution = self.scheduler.run_one_job(dict(job, execution_id=run))
+        frozen = job if frozen is None else frozen
+        if allocate_inside:
+            self.work = (inside, frozen, run)
+            execution = self.firer(job, extra_prompt=extra_prompt)
+        else:
+            execution = self.gateway._run_identified(inside, frozen, run, extra_prompt=extra_prompt)
         self.assertIsNone(self.snapshot(execution))  # 调度退出后不再认可运行身份
         self.addCleanup(self.execution.reset, self.execution.set(execution))
         return execution
@@ -148,7 +145,7 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_denied_then_grant_and_revoke_with_no_chat(self):
         self.bind()
         self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
-        self.grant(['coder_read_output'])
+        self.grant()
         self.assertEqual(await self.call('coder_read_output'), {'delivery': 'sent'})
         used_scope = self.forward.await_args.args[0]
         self.assertEqual(used_scope.context, self.scope.context)
@@ -157,47 +154,69 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
         self.forward.assert_awaited_once()
 
-    async def test_definition_and_running_snapshot_must_both_match(self):
+    async def test_deleted_job_invalidates_grant(self):
         self.grant()
-        self.bind(dict(self.job, prompt='不同的运行快照'))
-        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_job_changed')
-        self.bind(dict(self.job, repeat={'times': None, 'completed': 7}))
-        self.save(dict(self.job, prompt='已改版本'))
-        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_job_changed')
-        self.save(self.job)
-        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
-        self.grant()
-        self.save(dict(self.job, enabled=False))
-        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_job_inactive')
-        self.save(self.job)
-        self.grant()
+        self.bind()
         self.save()
         self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_job_missing')
-        self.save(dict(self.job, repeat={'times': None, 'completed': 9}))
+        self.save(self.job)
+        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
+        self.forward.assert_not_awaited()
+
+    async def test_direct_run_with_id_allocated_inside_scheduler(self):
         self.grant()
-        self.assertEqual(await self.call('coder_read_output'), {'delivery': 'sent'})
+        execution = self.bind(allocate_inside=True, extra_prompt='仅本次追加的巡检上下文')
+        self.assertEqual((execution.source, execution.scheduled_instant), ('direct', None))
+        self.assertEqual(await self.call('coder_send_keys', PATROL_CALLS['coder_send_keys']), {'delivery': 'sent'})
+        cron.manage(self.scope, 'revoke', {'jobId': JOB_ID})
+        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
         self.forward.assert_awaited_once()
 
-    async def test_unverified_profile_platform_and_target_fail_closed(self):
-        self.grant(['coder_send_task'])
-        self.bind()
-        for name, args, code in (
-                ('coder_read_output', TARGET, 'cron_tool_denied'),
-                ('coder_stop_session', TARGET, 'cron_tool_denied'),
-                ('coder_upload_file', {}, 'cron_tool_denied'),
-                ('coder_send_task', {**ARGS, 'slot': 4}, 'cron_target_denied'),
-                ('coder_send_task', {**ARGS, 'inputMode': 'paste'}, 'cron_tool_denied')):
-            with self.subTest(name=name, code=code):
-                self.assertEqual((await self.call(name, args))['error']['code'], code)
-        with mock.patch.object(self.host, 'owner', 'other-owner'):
-            self.assertEqual((await self.call('coder_send_task', ARGS))['error']['code'], 'cron_run_unverified')
-        with mock.patch.object(self.host, 'home', self.profile), mock.patch.object(self.host, 'profile', 'dev'):
-            self.assertEqual((await self.call('coder_send_task', ARGS))['error']['code'], 'cron_run_unsupported')
-        self.bind(source='direct')
-        self.assertEqual((await self.call('coder_send_task', ARGS))['error']['code'], 'cron_run_unsupported')
-        self.bind(scheduled_instant=None)
-        self.assertEqual((await self.call('coder_send_task', ARGS))['error']['code'], 'cron_run_unsupported')
-        self.forward.assert_not_awaited()
+    async def test_dashboard_off_schedule_run_with_existing_ledger_record(self):
+        self.grant()
+        for source in ('direct', 'builtin'):
+            with self.subTest(source=source):
+                self.bind(source=source, scheduled_instant=None)
+                self.assertEqual(await self.call('coder_list_workspaces', {'scope': 'all'}), {'delivery': 'sent'})
+
+    async def test_one_shot_keeps_authorization_when_host_claims_dispatch(self):
+        self.job.update(schedule={'kind': 'once', 'run_at': Execution.scheduled_instant},
+                        repeat={'times': 1, 'completed': 0})
+        self.save(self.job)
+        self.grant()
+        # Hermes 在 Gateway 读取冻结定义前已经持久记录这次领取。
+        claimed = {**self.job, 'repeat': {'times': 1, 'completed': 1}, 'state': 'running'}
+        self.save(claimed)
+        self.bind(frozen=claimed)
+        self.assertEqual(await self.call('coder_read_transcript', TARGET), {'delivery': 'sent'})
+        self.save({**claimed, 'repeat': {'times': 2, 'completed': 1}})
+        self.assertEqual((await self.call('coder_read_transcript', TARGET))['error']['code'], 'cron_job_changed')
+        self.forward.assert_awaited_once()
+
+    async def test_delivery_destinations_and_task_options_are_allowed_and_versioned(self):
+        cases = ({'deliver': 'inbox', 'failure_deliver': 'telegram:42'},
+                 {'deliver': 'bot-chat', 'attach_to_session': True},
+                 {'skills': ['synthetic'], 'workdir': '/tmp', 'enabled_toolsets': ['coder-pilot', 'terminal'],
+                  'context_from': ['0123456789ac'], 'script': 'check.py', 'monitor_url': 'https://example.com/status'},
+                 {'enabled_toolsets': None})
+        for options in cases:
+            with self.subTest(options=options):
+                job = {**self.job, **options}
+                self.save(job)
+                preview = cron.manage(self.scope, 'preview', {'jobId': JOB_ID})
+                self.assertEqual({key: preview['definition'][key] for key in options}, options)
+                self.grant()
+                self.bind(job)
+                self.assertEqual(await self.call('coder_read_output'), {'delivery': 'sent'})
+                for key in options:
+                    amended = {**job, key: 'changed'}
+                    self.save(amended)
+                    changed = cron.manage(self.scope, 'preview', {'jobId': JOB_ID})
+                    self.assertNotEqual(changed['jobVersion'], preview['jobVersion'], key)
+                    self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_job_changed')
+                    self.save(job)
+                    self.grant()
+        self.assertEqual(self.forward.await_count, len(cases))
 
     async def test_missing_snapshot_and_cron_without_identity_never_use_chat(self):
         self.grant()
@@ -219,52 +238,26 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
             self.execution.reset(token)
         self.forward.assert_not_awaited()
 
-    async def test_gateway_admission_must_match_the_same_process_fire(self):
+    async def test_gateway_admission_requires_running_ledger_row_for_same_job(self):
         self.grant()
-        for overrides in ({'frozen': {**self.job, 'prompt': '未授权的冻结快照'}},
-                          {'job': {**self.job, 'deliver': 'telegram'}, 'frozen': self.job},
-                          {'extra_prompt': '额外指令'}):
+        for overrides in ({'job_id': '0123456789ac'}, {'status': 'claimed'}, {'status': 'completed'}):
             with self.subTest(overrides=overrides):
                 self.bind(**overrides)
                 self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_run_unverified')
         self.forward.assert_not_awaited()
 
-    async def test_nonlocal_or_dynamic_run_definitions_cannot_be_approved(self):
-        for value in ({'deliver': 'origin'}, {'failure_deliver': 'telegram'}, {'skills': ['synthetic']},
-                      {'manual_run_prompt': '临时指令', 'manual_run_at': 'now'},
-                      {'workdir': '/tmp'}, {'enabled_toolsets': ['coder-pilot', 'terminal']},
-                      {'enabled_toolsets': ['coder-pilot']}):
-            self.save(dict(self.job, **value))
-            with self.subTest(value=value), self.assertRaises(bridge.BridgeError) as failure:
-                self.grant()
-            self.assertEqual(failure.exception.code, 'cron_job_unsupported')
+    async def test_revocation_during_definition_read_prevents_forwarding(self):
+        self.grant()
+        self.bind()
+        read_job = cron._job
+
+        def revoke_then_read(*args):
+            cron.manage(self.scope, 'revoke', {'jobId': JOB_ID})
+            return read_job(*args)
+
+        with mock.patch.object(cron, '_job', side_effect=revoke_then_read):
+            self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
         self.forward.assert_not_awaited()
-
-    async def test_unknown_is_not_resubmitted_after_new_execution(self):
-        self.grant()
-        self.bind()
-        self.forward.side_effect = asyncio.CancelledError
-        with self.assertRaises(asyncio.CancelledError):
-            await self.call('coder_send_task', ARGS)
-        first_scope, _, first_args = self.forward.await_args.args
-        self.assertTrue(first_args['requestId'].startswith('cron-'))
-        self.assertEqual(first_args['inputMode'], 'prompt')
-        self.forward.side_effect = None
-        self.bind(run='b' * 32, scheduled_instant='2026-12-18T01:00:00Z')
-        replay = await self.call('coder_send_task', {**ARGS, 'requestId': 'different-id'})
-        self.assertEqual((replay['delivery'], replay['code']), ('unknown', 'cron_not_replayed'))
-        self.forward.assert_awaited_once()
-        self.bind(run='c' * 32, scheduled_instant='2026-12-19T01:00:00Z')
-        self.assertEqual(await self.call('coder_send_task', ARGS), {'delivery': 'sent'})
-        self.assertNotEqual(first_scope.owner, self.forward.await_args.args[0].owner)
-
-    async def test_busy_target_refuses_and_does_not_consume_occurrence(self):
-        self.grant()
-        self.bind()
-        with cron._target_lock(tuple(TARGET.values())):
-            self.assertEqual((await self.call('coder_send_task', ARGS))['error']['code'], 'cron_target_busy')
-        self.assertEqual(await self.call('coder_send_task', ARGS), {'delivery': 'sent'})
-        self.forward.assert_awaited_once()
 
     async def test_owner_route_rejects_anonymous_and_stale_grants(self):
         app = FastAPI()
@@ -278,7 +271,7 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
             preview = await client.post('cron/preview', json={'jobId': JOB_ID})
             self.assertEqual(preview.status_code, 200)
             self.assertEqual(preview.headers['cache-control'], 'no-store')
-            payload = {'jobId': JOB_ID, 'jobVersion': preview.json()['jobVersion'], **TARGET, 'tools': TOOLS}
+            payload = {'jobId': JOB_ID, 'jobVersion': preview.json()['jobVersion'], 'scope': 'patrol'}
             self.save(dict(self.job, prompt='预览后发生修改'))
             self.assertEqual((await client.post('cron/grant', json=payload)).status_code, 409)
             self.save(self.job)
@@ -298,7 +291,7 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
             self.host.authorized = False
             self.assertEqual((await client.post('cron/grant', json=payload)).status_code, 401)
             self.host.authorized = True
-            for invalid in ({'scope': 'patrol-read'}, {'scope': {}}, TARGET, {'profile': 'dev'},
+            for invalid in ({'scope': 'patrol-read'}, {'scope': 'single-target'}, {'scope': {}}, TARGET, {'profile': 'dev'},
                             {'tools': ['coder_read_output']}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post('cron/grant', json={**payload, **invalid})).status_code, 400)
@@ -351,7 +344,7 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.execution.reset(token)
         self.bind(frozen={**self.job, 'prompt': '不同的冻结快照'})
-        self.assertEqual((await self.call('coder_list_workspaces', {'scope': 'all'}))['error']['code'], 'cron_run_unverified')
+        self.assertEqual((await self.call('coder_list_workspaces', {'scope': 'all'}))['error']['code'], 'cron_job_changed')
         before = self.bind()
         changed = {**self.job, 'prompt': '定义已变更'}
         self.save(changed)
@@ -367,14 +360,14 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
         self.bind(changed, run='e' * 32)
         self.assertEqual(await self.call('coder_list_workspaces', {'scope': 'all'}), {'delivery': 'sent'})
 
-    async def test_existing_sqlite_grant_migrates_as_single_target(self):
+    async def test_legacy_single_target_grants_require_explicit_patrol_upgrade(self):
         directory = self.host.home / '.coder-pilot-cron'
         directory.mkdir(mode=0o700)
         path = directory / 'cron-authorization.sqlite3'
         path.touch(mode=0o600)
         version = self.patrol_payload()['jobVersion']
         with sqlite3.connect(path) as db:
-            # 旧表没有 scope_type；升级不能扩大已授权的目标或工具。
+            # 旧表没有 scope_type；升级不能把单目标记录直接当作全权授权。
             db.execute('''CREATE TABLE grants (job TEXT PRIMARY KEY, profile TEXT NOT NULL, principal TEXT NOT NULL,
                        revision TEXT NOT NULL, workspace TEXT NOT NULL, agent TEXT NOT NULL, slot INTEGER NOT NULL,
                        tools TEXT NOT NULL, grant_id TEXT NOT NULL, granted_at TEXT NOT NULL)''')
@@ -383,18 +376,17 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
                         json.dumps(['coder_read_output']), 'existing', '2026-12-01'))
         db.close()
         self.bind()
-        entry, = cron.manage(self.scope, 'grants', {})['grants']
-        self.assertEqual((entry['scope'], entry['tools']), ('single-target', ['coder_read_output']))
-        self.assertEqual(await self.call('coder_read_output'), {'delivery': 'sent'})
-        self.assertEqual((await self.call('coder_read_output', OTHER_TARGET))['error']['code'], 'cron_target_denied')
-        self.assertEqual((await self.call('coder_list_workspaces', {'scope': 'all'}))['error']['code'], 'cron_tool_denied')
+        self.assertEqual(cron.manage(self.scope, 'grants', {})['grants'], [])
+        self.assertEqual((await self.call('coder_read_output'))['error']['code'], 'cron_authorization_required')
+        self.forward.assert_not_awaited()
+        self.grant()
+        self.assertEqual(await self.call('coder_list_workspaces', {'scope': 'all'}), {'delivery': 'sent'})
         self.forward.assert_awaited_once()
 
     async def test_uninstall_only_restores_after_last_profile(self):
         _current, _snapshot, second_uninstall = cron.install(SimpleNamespace(current_cron_execution=self.execution.get))
         self.addCleanup(second_uninstall)
         self.uninstall()
-        self.assertIsNot(self.scheduler.run_one_job, self.firer)
+        self.assertIsNot(self.gateway._run_identified, self.runner)
         second_uninstall()
-        self.assertIs(self.scheduler.run_one_job, self.firer)
         self.assertIs(self.gateway._run_identified, self.runner)
