@@ -16,7 +16,7 @@ import tempfile
 import time
 
 FILES = {
-    "plugin.yaml", "__init__.py", "hermes_bridge.py", "hermes_identity.py",
+    "plugin.yaml", "__init__.py", "hermes_bridge.py", "hermes_identity.py", "hermes_cron.py",
     "dashboard/manifest.json", "dashboard/plugin_api.py", "dashboard/no-ui.js",
     "desktop/plugin.js", "lib/host.mjs", "lib/tool-definitions.json", "lib/build-info.json",
     "README.md", "VALIDATION.md", "DESKTOP-TROUBLESHOOTING.md", "scripts/diagnose-desktop.py",

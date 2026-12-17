@@ -1,5 +1,6 @@
 """插件工具注册和调用的宿主契约测试。"""
 import json
+import os
 import unittest
 from unittest import mock
 
@@ -159,6 +160,24 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual((scope.home, scope.profile, scope.principal), (host.home.resolve(), profile, host.owner))
                 finally:
                     host.unbind(tokens)
+
+    async def test_unbound_call_cannot_supply_cron_identity(self):
+        with Host() as host:
+            claims = {'job_id': 'synthetic-job', 'execution_id': 'synthetic-run',
+                      'conversation_id': 'synthetic-conversation', 'owner': host.owner,
+                      'profile': 'default'}
+            env = {'HERMES_CRON_SESSION': '1', 'HERMES_SESSION_ACTOR_ID': host.owner,
+                   'HERMES_SESSION_PROFILE': 'default', 'HERMES_SESSION_PLATFORM': 'local'}
+            args = {'workspaceId': '7d7873c0-2a80-45a2-81c8-4cc98bffadb5',
+                    'agentId': 'bae03039-5a07-4655-8fe0-60dafe74b9b7', 'slot': 2,
+                    'requestId': 'synthetic-request', 'task': '执行合成测试任务', 'cursor': 'synthetic-cursor'}
+            with mock.patch.dict(os.environ, env), mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock) as call:
+                handler = api._package_module._handler('coder_send_task')
+                for parameters, metadata in ((args, claims), ({**args, **claims}, {})):
+                    with self.subTest(metadata=bool(metadata)):
+                        result = json.loads(await handler(parameters, **metadata))
+                        self.assertEqual(result['error']['code'], 'owner_required')
+                call.assert_not_awaited()
 
     async def test_args_cannot_supply_host_conversation(self):
         with Host() as host:

@@ -35,10 +35,12 @@ def _package():
 
 
 _package_module = _package()
-bridge, identity = _package_module.bridge, _package_module.identity
+bridge, identity, cron = _package_module.bridge, _package_module.identity, _package_module.cron
 router = APIRouter()
 PREFIX = "/api/plugins/coder-pilot/"
+CRON_ROUTES = {"cron/grants": "GET", "cron/preview": "POST", "cron/grant": "POST", "cron/revoke": "POST"}
 METHODS = {
+    **CRON_ROUTES,
     "state": "GET", "login": "POST", "logout": "POST",
     "workspaces": "GET", "workspace": "GET", "workspace/action": "POST", "workspace/operation": "GET",
     "sessions": "GET", "previews": "GET", "terminal/open": "POST", "terminal/stream": "GET", "terminal/state": "GET",
@@ -65,6 +67,7 @@ async def proxy(path: str, request: Request):
         if path == "terminal/stream" and hosted:
             raise bridge.BridgeError("streaming_unsupported", "插件 host 会缓冲终端流，请使用 terminal/state 快照轮询。", 409)
         body = bytearray()
+        payload = {}
         if request.method == "POST":
             if not request.headers.get("content-type", "").lower().startswith("application/json"):
                 raise bridge.BridgeError("content_type", "只接受 JSON 请求。", 415)
@@ -73,9 +76,12 @@ async def proxy(path: str, request: Request):
                 if len(body) > bridge.MAX_BODY:
                     raise bridge.BridgeError("body_size", "请求体不能超过 24 KiB。", 413)
             try:
-                json.loads(bytes(body).decode("utf-8"), parse_constant=_reject_json_constant)
+                payload = json.loads(bytes(body).decode("utf-8"), parse_constant=_reject_json_constant)
             except (ValueError, UnicodeDecodeError, RecursionError):
                 raise bridge.BridgeError("invalid_json", "请求不是有效 JSON。", 400) from None
+        if path in CRON_ROUTES:
+            return JSONResponse(cron.manage(scope, path.removeprefix("cron/"), payload),
+                                headers={"Cache-Control": "no-store"})
         client, upstream = await bridge.open_response(scope, request.method, PREFIX + path,
                                                       bytes(body), request.url.query)
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}

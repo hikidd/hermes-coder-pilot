@@ -13,7 +13,7 @@ const built = spawnSync(process.execPath, [join(root, 'scripts/build.mjs')], { c
 if (built.status !== 0) throw new Error('构建失败，未生成安装包。')
 const staging = await mkdtemp(join(tmpdir(), 'coder-pilot-package-'))
 const packageRoot = join(staging, 'coder-pilot')
-const files = ['plugin.yaml', '__init__.py', 'hermes_bridge.py', 'hermes_identity.py',
+const files = ['plugin.yaml', '__init__.py', 'hermes_bridge.py', 'hermes_identity.py', 'hermes_cron.py',
   'dashboard/manifest.json', 'dashboard/plugin_api.py', 'dashboard/no-ui.js',
   'desktop/plugin.js', 'lib/host.mjs', 'lib/tool-definitions.json', 'lib/build-info.json',
   'README.md', 'VALIDATION.md', 'DESKTOP-TROUBLESHOOTING.md', 'scripts/diagnose-desktop.py', 'LICENSE', 'THIRD_PARTY_NOTICES.md']
