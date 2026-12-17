@@ -46,22 +46,39 @@ test('私有 socket 认证、方法、上下文与 JSON 限制', async t => {
   const invalid = await call(bridge.socket, '/internal/tools/coder_list_workspaces', { method: 'POST', owner: 'conversation', body: '{"owner":"forged"}' })
   assert.equal(JSON.parse(invalid.text).error.code, 'invalid_args')
 })
-test('私有 socket 的 coder_upload_file 结果包含下载 URL 和密码', async t => {
+test('私有 socket 验证文件上传与已打开的终端都要求有效 Coder 登录', async t => {
   const bridge = await setup(); t.after(bridge.close)
   const path = join(bridge.directory, 'upload.txt')
   await writeFile(path, 'synthetic')
   const url = 'https://dump.kidd.one/synthetic.txt'
   const password = 'synthetic-password'
-  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response(`${url}\nPassword: ${password}\n`))
-  const result = await call(bridge.socket, '/internal/tools/coder_upload_file', {
+  const mock = await startMock(); t.after(mock.close)
+  const fetch = globalThis.fetch
+  const upload = t.mock.fn(async () => new Response(`${url}\nPassword: ${password}\n`))
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (new URL(input.toString()).origin === mock.url) return fetch(input, init)
+    return upload()
+  })
+  const login = JSON.stringify({ url: mock.url, token: TEST_TOKEN })
+  assert.equal((await call(bridge.socket, ROUTES.login, { method: 'POST', body: login })).status, 200)
+  const uploadFile = (path: string) => call(bridge.socket, '/internal/tools/coder_upload_file', {
     method: 'POST', owner: 'conversation', body: JSON.stringify({ path }),
   })
-  assert.equal(upstream.mock.callCount(), 1)
+  const result = await uploadFile(path)
   assert.equal(result.status, 200)
   assert.deepEqual(JSON.parse(result.text), {
     filename: 'upload.txt', bytes: 9, url, password, expiresInHours: 0.25,
     message: '上传成功，下载链接将在 15 分钟后过期。',
   })
+  assert.equal(JSON.parse((await uploadFile(join(bridge.directory, 'missing.txt'))).text).error.code, 'transfer_failed')
+  const readTerminal = () => call(bridge.socket, '/internal/tools/coder_read_output', {
+    method: 'POST', owner: 'conversation', body: JSON.stringify({ workspaceId: WORKSPACE, agentId: AGENT, slot: 1 }),
+  })
+  assert.equal(JSON.parse((await readTerminal()).text).connected, true)
+  mock.invalidate()
+  assert.equal(JSON.parse((await uploadFile(path)).text).error.code, 'coder_401')
+  assert.equal(JSON.parse((await readTerminal()).text).error.code, 'coder_401')
+  assert.equal(upload.mock.callCount(), 1)
 })
 
 test('凭证独立、原子保存并在注销后清除', async t => {
@@ -117,6 +134,9 @@ test('可信终端配置经过验证，关闭终端时拒绝工具调用', async
   assert.equal(state.terminals, false); assert.equal(state.directory, '/tmp/project')
   const tool = await call(socket, '/internal/tools/coder_list_workspaces', { method: 'POST', body: '{}', owner: 'conversation' })
   assert.equal(tool.status, 403); assert.equal(JSON.parse(tool.text).error.code, 'terminals_disabled')
+  const mock = await startMock(); t.after(mock.close)
+  const login = JSON.stringify({ url: mock.url, token: TEST_TOKEN })
+  assert.equal((await call(socket, ROUTES.login, { method: 'POST', body: login })).status, 200)
   const file = await call(socket, '/internal/tools/coder_download_file', { method: 'POST', body: '{"url":"https://example.invalid/file"}', owner: 'conversation' })
   assert.equal(file.status, 200); assert.equal(JSON.parse(file.text).error.code, 'invalid_file_url')
   const anonymous = await call(socket, '/internal/tools/coder_download_file', { method: 'POST', body: '{"url":"https://example.invalid/file"}' })

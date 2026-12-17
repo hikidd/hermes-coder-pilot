@@ -64,7 +64,11 @@ class PluginApiTests(unittest.IsolatedAsyncioTestCase):
         self.open.assert_not_awaited()
         self.host.authorized = True
         for path, method, status in [('bogus', 'GET', 404), ('internal/tools/coder_interrupt', 'POST', 404),
-                                     ('state', 'POST', 405), ('state', 'PUT', 405)]:
+                                     ('state', 'POST', 405), ('state', 'PUT', 405),
+                                     ('cron/preview', 'POST', 404), ('cron/grant', 'POST', 404),
+                                     ('cron/revoke', 'POST', 404), ('cron/grants', 'GET', 404),
+                                     ('kanban/grant', 'POST', 404), ('kanban/revoke', 'POST', 404),
+                                     ('kanban/grants', 'GET', 404)]:
             response = await self.http.request(method, base + path)
             self.assertEqual(response.status_code, status)
         self.open.assert_not_awaited()

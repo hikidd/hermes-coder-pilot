@@ -28,6 +28,14 @@ export class SessionControl {
     if (signal.aborted) throw new AppError('cancelled', '操作已取消。', 409)
     return this.auth.require()
   }
+  async withVerifiedLogin<T>(run: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
+    const login = await this.login(signal)
+    const toolSignal = AbortSignal.any([login.signal, signal])
+    // 文件传输和复用的终端连接可能不再请求 Coder API，先验证当前凭据。
+    await login.api.user(toolSignal)
+    this.auth.assert(login)
+    return run(toolSignal)
+  }
   async workspaces(search: string, offset: number, signal: AbortSignal, scope: 'mine' | 'all' = 'mine') {
     const login = await this.login(signal)
     const page = await login.api.workspaces(scope, search, integer(offset, 0, 100_000), AbortSignal.any([login.signal, signal]), login.user.id)

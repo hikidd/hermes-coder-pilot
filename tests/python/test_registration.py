@@ -1,10 +1,18 @@
 """插件工具注册和调用的宿主契约测试。"""
+from contextvars import ContextVar
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from support import Host, ROOT, api, bridge
+from fastapi import FastAPI
+import httpx
+from support import Host, api, bridge
 
 
 class Context:
@@ -82,117 +90,121 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(ctx.registered), {names[0]})
         self.assertFalse(ctx.registered[names[0]]['override'])
 
-    async def test_upload_tool_accepts_trusted_local_session_with_empty_profile(self):
+    async def test_host_profile_is_used_instead_of_tool_metadata(self):
         with Host() as host:
-            host.owner = 'uid:1001'
-            tokens = host.bind(actor=host.owner, profile='', platform='local', key='agent:main:local:dm:synthetic')
-            try:
-                ctx = Context()
-                api._package_module.register(ctx)
-                handler = ctx.registered['coder_upload_file']['handler']
-                expected = {'url': 'https://dump.kidd.one/synthetic.txt', 'password': 'synthetic-password', 'bytes': 9}
-                with mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock, return_value=expected) as call:
-                    args = {'path': '/tmp/synthetic.txt'}
-                    result = json.loads(await handler(args, conversation_id='real-local-conversation'))
-                    self.assertEqual(result, expected)
+            ctx = Context()
+            api._package_module.register(ctx)
+            handler = ctx.registered['coder_list_workspaces']['handler']
+            args = {'scope': 'all'}
+            for profile in ('default', 'coder-manager', 'ops', 'researcher'):
+                with self.subTest(profile=profile), mock.patch.object(
+                        bridge, 'call_tool', new_callable=mock.AsyncMock, return_value={'ok': True}) as call:
+                    host.home = host.launch if profile == 'default' else host.launch / 'profiles' / profile
+                    host.profile = profile
+                    result = await handler(args, owner='other', profile='other', conversation_id='ignored')
+                    self.assertEqual(json.loads(result), {'ok': True})
+                    scope = bridge.Scope(host.home.resolve(), profile, host.owner, host.owner)
+                    call.assert_awaited_once_with(scope, 'coder_list_workspaces', args)
+                    self.assertEqual(json.loads(await handler([]))['error']['code'], 'invalid_args')
                     call.assert_awaited_once()
-                    scope, name, actual_args = call.await_args.args
-                    self.assertEqual((scope.profile, scope.principal), ('default', host.owner))
-                    self.assertEqual(name, 'coder_upload_file')
-                    self.assertEqual(actual_args, args)
-            finally:
-                host.unbind(tokens)
 
-    async def test_coder_manager_tools_use_their_own_profile_scope(self):
-        with Host() as host:
-            host.profile = 'coder-manager'
-            tokens = host.bind(profile='coder-manager')
-            try:
-                ctx = Context()
-                api._package_module.register(ctx)
-                for name, args in [('coder_list_workspaces', {}), ('coder_upload_file', {'path': '/tmp/synthetic.txt'})]:
-                    with self.subTest(tool=name), mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock, return_value={'ok': True}) as call:
-                        result = json.loads(await ctx.registered[name]['handler'](args, conversation_id='real-manager-conversation'))
-                        self.assertEqual(result, {'ok': True})
-                        call.assert_awaited_once()
-                        scope, actual_name, actual_args = call.await_args.args
-                        self.assertEqual((scope.profile, scope.principal), ('coder-manager', host.owner))
-                        self.assertEqual((actual_name, actual_args), (name, args))
-            finally:
-                host.unbind(tokens)
 
-    async def test_single_gateway_routed_coder_manager_tools_reach_bridge(self):
-        with Host() as host:
-            host.home = host.launch / 'profiles' / 'coder-manager'
-            host.profile = 'coder-manager'
-            ctx = Context()
-            api._package_module.register(ctx)
-            for task_profile in ('coder-manager', ''):
-                tokens = host.bind(profile=task_profile)
-                try:
-                    for name, args in [('coder_list_workspaces', {}), ('coder_upload_file', {'path': '/tmp/synthetic.txt'}),
-                                       ('coder_download_file', {'url': 'https://dump.kidd.one/synthetic.txt'})]:
-                        with self.subTest(profile=task_profile, tool=name), mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock, return_value={'ok': True}) as call:
-                            result = json.loads(await ctx.registered[name]['handler'](args, conversation_id='real-routed-conversation'))
-                            self.assertEqual(result, {'ok': True})
-                            scope, actual_name, actual_args = call.await_args.args
-                            self.assertEqual((scope.home, scope.profile, scope.principal), (host.home.resolve(), 'coder-manager', host.owner))
-                            self.assertEqual((actual_name, actual_args), (name, args))
-                            call.assert_awaited_once()
-                finally:
-                    host.unbind(tokens)
+class CredentialTests(unittest.IsolatedAsyncioTestCase):
+    async def test_all_callers_share_the_same_coder_credential(self):
+        host = self.enterContext(Host())
+        host.owner = 'uid:1001'
+        host.launch = Path(self.enterContext(TemporaryDirectory(prefix='cp-'))).resolve()
+        host.profile = 'test'
+        host.home = host.launch / 'profiles' / host.profile
+        host.home.mkdir(parents=True)
+        self.enterContext(mock.patch.dict('os.environ', {'HERMES_CODER_TERMINAL_CONFIG': '{}'}))
+        self.addCleanup(bridge.close_all)
 
-    async def test_arbitrary_profile_tools_reach_bridge_in_own_scope(self):
-        with Host() as host:
-            ctx = Context()
-            api._package_module.register(ctx)
-            for profile in ('ops', 'researcher'):
-                host.home = host.launch / 'profiles' / profile
-                host.profile = profile
-                tokens = host.bind(profile='')
-                try:
-                    for name, args in [('coder_list_workspaces', {}), ('coder_upload_file', {'path': '/tmp/synthetic.txt'})]:
-                        with self.subTest(profile=profile, tool=name), mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock, return_value={'ok': True}) as call:
-                            result = json.loads(await ctx.registered[name]['handler'](args, conversation_id='real-profile-conversation'))
-                            self.assertEqual(result, {'ok': True})
-                            call.assert_awaited_once()
-                            scope = call.await_args.args[0]
-                            self.assertEqual((scope.home, scope.profile, scope.principal), (host.home.resolve(), profile, host.owner))
-                finally:
-                    host.unbind(tokens)
+        token = 'synthetic-coder-login'
+        valid = True
+        user = {'id': '11111111-1111-4111-8111-111111111111', 'username': 'fixture', 'name': 'fixture'}
+        page = {'workspaces': [], 'count': 0, 'limit': 50, 'offset': 0}
 
-    async def test_unbound_call_cannot_supply_cron_identity(self):
-        with Host() as host:
-            claims = {'job_id': 'synthetic-job', 'execution_id': 'synthetic-run',
-                      'conversation_id': 'synthetic-conversation', 'owner': host.owner,
-                      'profile': 'default'}
-            env = {'HERMES_CRON_SESSION': '1', 'HERMES_SESSION_ACTOR_ID': host.owner,
-                   'HERMES_SESSION_PROFILE': 'default', 'HERMES_SESSION_PLATFORM': 'local'}
-            args = {'workspaceId': '7d7873c0-2a80-45a2-81c8-4cc98bffadb5',
-                    'agentId': 'bae03039-5a07-4655-8fe0-60dafe74b9b7', 'slot': 2,
-                    'requestId': 'synthetic-request', 'task': '执行合成测试任务', 'cursor': 'synthetic-cursor'}
-            with mock.patch.dict(os.environ, env), mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock) as call:
-                handler = api._package_module._handler('coder_send_task')
-                for parameters, metadata in ((args, claims), ({**args, **claims}, {})):
-                    with self.subTest(metadata=bool(metadata)):
-                        result = json.loads(await handler(parameters, **metadata))
-                        self.assertEqual(result['error']['code'], 'owner_required')
-                call.assert_not_awaited()
+        class Coder(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if not valid or self.headers.get('Coder-Session-Token') != token:
+                    self.send_error(401)
+                    return
+                path = self.path.split('?', 1)[0]
+                response = {'/api/v2/users/me': user, '/api/v2/workspaces': page}.get(path)
+                if response is None:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(response).encode())
 
-    async def test_args_cannot_supply_host_conversation(self):
-        with Host() as host:
-            tokens = host.bind()
-            try:
-                handler = api._package_module._handler('coder_list_workspaces')
-                with mock.patch.object(bridge, 'call_tool', new_callable=mock.AsyncMock, return_value={'ok': True}) as call:
-                    result = json.loads(await handler({'conversation_id': 'forged', 'session_id': 'forged'}))
-                    self.assertEqual(result['error']['code'], 'conversation_required')
-                    call.assert_not_awaited()
-                    self.assertEqual(json.loads(await handler({'conversation_id': 'forged'}, conversation_id='real')), {'ok': True})
-                    scope, _, _ = call.await_args.args
-                    self.assertEqual(scope.owner, api.identity.tool_scope({'conversation_id': 'real'}).owner)
-                    invalid = await handler([])
-                    self.assertIn('工具参数', invalid)
-                    self.assertEqual(json.loads(invalid)['error']['code'], 'invalid_args')
-            finally:
-                host.unbind(tokens)
+            def log_message(self, *_):
+                pass
+
+        server = self.enterContext(ThreadingHTTPServer(('127.0.0.1', 0), Coder))
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 3)
+        self.addCleanup(server.shutdown)
+
+        execution = ContextVar('cron_execution', default=None)
+        policy = ContextVar('kanban_policy', default=None)
+        self.enterContext(mock.patch.dict(sys.modules, {
+            'gateway.session_policy': SimpleNamespace(active_policy=policy.get),
+        }))
+        session = host.modules['gateway.session_context']
+        self.enterContext(mock.patch.object(session, 'bound_session_env', create=True, new=lambda name:
+                          '1' if name == 'HERMES_CRON_SESSION' and execution.get() is not None else ''))
+        ctx = Context()
+        ctx.current_cron_execution = execution.get
+        api._package_module.register(ctx)
+        handler = ctx.registered['coder_list_workspaces']['handler']
+
+        async def assert_callers(expected=None, *, error=None):
+            for caller in ('interactive', 'cron', 'kanban'):
+                with self.subTest(caller=caller, error=error):
+                    tokens = host.bind(actor=host.owner, profile=host.profile, source=caller,
+                                       key='interactive-session' if caller == 'interactive' else '')
+                    cron_token = execution.set(SimpleNamespace(profile=host.profile) if caller == 'cron' else None)
+                    policy_token = policy.set(SimpleNamespace(source='kanban', platform='cli') if caller == 'kanban' else None)
+                    try:
+                        result = json.loads(await handler({'scope': 'all'}, conversation_id='chat' if caller == 'interactive' else None))
+                        if error:
+                            self.assertEqual(result['error']['code'], error)
+                        else:
+                            self.assertEqual(result, expected)
+                    finally:
+                        policy.reset(policy_token)
+                        execution.reset(cron_token)
+                        host.unbind(tokens)
+
+        app = FastAPI()
+        app.include_router(api.router, prefix='/api/plugins/coder-pilot')
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url='http://test/api/plugins/coder-pilot/') as client:
+            context = bridge.Scope(host.home, host.profile, 'uid:1001').context
+            directory = host.home / 'plugin-data' / 'coder-pilot' / 'contexts'
+            credential = directory / context / 'credential.json'
+            await assert_callers(error='login_required')
+            self.assertFalse(credential.exists())
+
+            login = await client.post('login', json={'url': f'http://127.0.0.1:{server.server_port}',
+                                                    'token': token, 'remember': True})
+            self.assertEqual(login.status_code, 200)
+            self.assertTrue(login.json()['authenticated'])
+            persisted = credential.read_bytes()
+            ctx.unload()
+            with mock.patch.object(host, 'authorized', False):
+                self.assertEqual((await client.get('state')).status_code, 401)
+                await assert_callers(page)
+            self.assertEqual(list(directory.glob('*/credential.json')), [credential])
+            self.assertEqual(credential.read_bytes(), persisted)
+
+            valid = False
+            await assert_callers(error='coder_401')
+            logout = await client.post('logout', json={})
+            self.assertEqual(logout.status_code, 200)
+            self.assertFalse(credential.exists())
+            await assert_callers(error='login_required')

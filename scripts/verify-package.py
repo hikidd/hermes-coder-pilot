@@ -129,16 +129,12 @@ def verify(archive, node, structure_only=False):
                                       "/api/plugins/coder-pilot/terminal/state?id=11111111-1111-4111-8111-111111111111",
                                       {**headers, "X-Coder-Pilot-Context": "a" * 64})
             assert status == 401 and snapshot.get("error", {}).get("code") == "login_required", f"快照接口登录校验失败：HTTP {status}，code={snapshot.get('error', {}).get('code')}"
-            status, upload = request(private_socket, "/internal/tools/coder_upload_file",
-                                     {**headers, "X-Coder-Pilot-Context": "a" * 64,
-                                      "X-Coder-Pilot-Owner": "package-verification"},
-                                     {"path": str(temporary / "missing-upload.txt")})
-            assert status == 200 and upload.get("error", {}).get("code") == "transfer_failed", "上传不存在的本地文件应失败"
-            status, legacy = request(private_socket, "/internal/tools/coder_download_file",
-                                     {**headers, "X-Coder-Pilot-Context": "a" * 64,
-                                      "X-Coder-Pilot-Owner": "package-verification"},
-                                     {"url": "https://img.kidd.one/legacy.txt"})
-            assert status == 200 and legacy.get("error", {}).get("code") == "invalid_file_url", "旧文件域名必须在联网前拒绝"
+            tool_headers = {**headers, "X-Coder-Pilot-Context": "a" * 64,
+                            "X-Coder-Pilot-Owner": "package-verification"}
+            for name, args in (("coder_upload_file", {"path": str(temporary / "missing-upload.txt")}),
+                               ("coder_download_file", {"url": "https://dump.kidd.one/synthetic.txt"})):
+                status, result = request(private_socket, f"/internal/tools/{name}", tool_headers, args)
+                assert status == 200 and result.get("error", {}).get("code") == "login_required", f"{name} 必须经过 Coder 登录校验"
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -153,9 +149,8 @@ def verify(archive, node, structure_only=False):
         assert not stderr.strip(), "打包核心有错误输出"
         return {"passed": True, "version": package["version"], "files": len(FILES),
                 "tools": len(TOOLS), "browserBytes": len(entry), "sha256": digest,
-                "standaloneNode": True, "socketCleaned": True, "missingUploadFileRejected": True,
-                "snapshotAuthProtected": True,
-                "fileService": "https://dump.kidd.one", "legacyFileUrlRejected": True}
+                "standaloneNode": True, "socketCleaned": True, "fileToolsAuthProtected": True,
+                "snapshotAuthProtected": True, "fileService": "https://dump.kidd.one"}
 
 
 if __name__ == "__main__":

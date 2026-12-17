@@ -99,7 +99,8 @@ export async function executeTool(control: SessionControl, name: string, args: u
       const schema = tool.parameters.properties[key]
       if (!schema || (schema.type === 'integer' ? !Number.isInteger(value) : typeof value !== schema.type) || (schema.enum && !schema.enum.some(item => item === value))) throw new AppError('invalid_args', '工具参数不符合要求。')
     }
-    return JSON.parse(JSON.stringify(await tool.run(values, owner, signal)))
+    const result = await control.withVerifiedLogin(toolSignal => tool.run(values, owner, toolSignal), signal)
+    return JSON.parse(JSON.stringify(result))
   } catch (error) {
     const failure = publicError(error)
     return { error: { code: failure.code, message: failure.message } }

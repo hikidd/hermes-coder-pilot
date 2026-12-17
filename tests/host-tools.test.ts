@@ -43,13 +43,21 @@ test('Hermes 工具拒绝伪造参数、匿名调用与任意控制序列', asyn
   }
 })
 
-test('Hermes 文件工具独立于 Coder 登录，只接受 Host 路径与既定服务 URL', async t => {
+test('Hermes 文件工具使用 Coder 登录并校验 Host 路径和服务 URL', async t => {
   const c = await controlContext(); t.after(c.close)
+  const cases = [
+    ['coder_upload_file', { path: 'relative.txt' }, 'invalid_file_path'],
+    ['coder_download_file', { url: 'https://img.kidd.one/legacy.txt' }, 'invalid_file_url'],
+  ] as const
+  for (const [name, args, code] of cases) {
+    const result = await executeTool(c.control, name, args, owner, signal()) as { error: { code: string } }
+    assert.equal(result.error.code, code)
+  }
   await c.auth.logout()
-  const uploaded = await executeTool(c.control, 'coder_upload_file', { path: 'relative.txt' }, owner, signal()) as { error: { code: string } }
-  assert.equal(uploaded.error.code, 'invalid_file_path')
-  const downloaded = await executeTool(c.control, 'coder_download_file', { url: 'https://example.invalid/file' }, owner, signal()) as { error: { code: string } }
-  assert.equal(downloaded.error.code, 'invalid_file_url')
+  for (const [name, args] of cases) {
+    const result = await executeTool(c.control, name, args, owner, signal()) as { error: { code: string } }
+    assert.equal(result.error.code, 'login_required')
+  }
   for (const name of ['coder_upload_file', 'coder_send_task']) {
     const definition = TOOL_DEFINITIONS.find(tool => tool.name === name)
     assert.ok(definition)

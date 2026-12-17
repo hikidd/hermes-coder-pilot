@@ -25,12 +25,12 @@ def _definitions() -> list[dict]:
     return value
 
 
-def _handler(name: str, cron_current=None, cron_snapshot=None):
-    async def execute(args: dict, **kwargs) -> str:
+def _handler(name: str):
+    async def execute(args: dict, **_kwargs) -> str:
         try:
             if not isinstance(args, dict):
                 raise bridge.BridgeError("invalid_args", "工具参数必须是 JSON 对象。", 400)
-            result = await cron.call(name, args, kwargs, cron_current, cron_snapshot)
+            result = await cron.call(name, args)
         except bridge.BridgeError as error:
             result = error.body()
         except (ValueError, OSError):
@@ -41,22 +41,14 @@ def _handler(name: str, cron_current=None, cron_snapshot=None):
 
 def register(ctx) -> None:
     definitions = _definitions()
-    cron_current, cron_snapshot, cron_uninstall = cron.install(ctx)
-    try:
-        for definition in definitions:
-            name = definition["name"]
-            registration = ctx.register_tool(
-                name=name, toolset=bridge.PLUGIN_ID,
-                schema={"name": name, "description": definition["description"], "parameters": definition["parameters"]},
-                handler=_handler(name, cron_current, cron_snapshot), is_async=True,
-                description=definition["description"], emoji="🖥️",
-            )
-            if registration is None:
-                raise RuntimeError(f"工具 {name} 已被其他插件占用；请先停用旧 Coder 原型，coder-pilot 不会覆盖它的工具。")
-        ctx.on_unload(bridge.close_all)
-        if cron_uninstall is not None:
-            ctx.on_unload(cron_uninstall)
-    except BaseException:
-        if cron_uninstall is not None:
-            cron_uninstall()
-        raise
+    for definition in definitions:
+        name = definition["name"]
+        registration = ctx.register_tool(
+            name=name, toolset=bridge.PLUGIN_ID,
+            schema={"name": name, "description": definition["description"], "parameters": definition["parameters"]},
+            handler=_handler(name), is_async=True,
+            description=definition["description"], emoji="🖥️",
+        )
+        if registration is None:
+            raise RuntimeError(f"工具 {name} 已被其他插件占用；请先停用旧 Coder 原型，coder-pilot 不会覆盖它的工具。")
+    ctx.on_unload(bridge.close_all)
