@@ -66,8 +66,8 @@ class RuntimeTests(unittest.TestCase):
         self.env.stop()
         self.temp.cleanup()
 
-    def instance(self, root=ROOT):
-        result = bridge.Runtime(self.home, root)
+    def instance(self, root=ROOT, *, home=None):
+        result = bridge.Runtime(self.home if home is None else home, root)
         self.instances.append(result)
         return result
 
@@ -399,6 +399,142 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(borrower.socket.lstat().st_ino, os.fstat(stale_fd).st_ino)
         self.assertEqual(borrower.read_metadata(), new)
         self.assertTrue(borrower.probe(new))
+
+    def write_incomplete_start(self, instance, **overrides):
+        value = {'socket': str(instance.socket), 'pid': 2147483647, 'start': '1',
+                 'secret': '0' * 64, 'clients': {}, 'inode': None, 'device': None, **overrides}
+        bridge._atomic_json(instance.metadata, value)
+        return instance.metadata.read_bytes()
+
+    def assert_incomplete_start_conflict(self, instance, before):
+        with mock.patch.object(bridge.subprocess, 'Popen') as spawn, \
+             mock.patch.object(bridge.signal, 'pidfd_send_signal') as send:
+            with self.assertRaises(bridge.BridgeError) as error:
+                instance.ensure()
+            spawn.assert_not_called()
+            send.assert_not_called()
+        self.assertEqual((error.exception.status, error.exception.code), (503, 'runtime_conflict'))
+        self.assertEqual(instance.metadata.read_bytes(), before)
+
+    def test_interrupted_start_recovers_with_or_without_stale_socket(self):
+        for index, case in enumerate(('exited', 'reused-pid', 'no-socket', 'before-chmod')):
+            with self.subTest(case=case):
+                instance = self.instance(home=self.home / str(index))
+                with instance.locked(), socket.socket(socket.AF_UNIX) as stale:
+                    if case != 'no-socket':
+                        stale.bind(str(instance.socket))
+                        instance.socket.chmod(0o700 if case == 'before-chmod' else 0o600)
+                        fd = os.open(instance.socket, os.O_PATH | os.O_NOFOLLOW)
+                        self.addCleanup(os.close, fd)
+                    identity = {}
+                    if case == 'reused-pid':
+                        identity = {'pid': os.getpid(), 'start': str(int(bridge._process_start(os.getpid())) + 1)}
+                    before = self.write_incomplete_start(instance, **identity)
+
+                value = instance.ensure()
+                self.assertEqual(value, instance.read_metadata())
+                self.assertIs(type(value['inode']), int)
+                self.assertIs(type(value['device']), int)
+                self.assertTrue(instance.probe(value))
+                self.assertNotEqual(instance.metadata.read_bytes(), before)
+                if case != 'no-socket':
+                    self.assertNotEqual(value['inode'], os.fstat(fd).st_ino)
+                instance.close()
+
+    def test_interrupted_start_preserves_foreign_socket_handles(self):
+        for index, case in enumerate(('listening', 'directory-fd', 'renamed')):
+            with self.subTest(case=case), socket.socket(socket.AF_UNIX) as server:
+                instance = self.instance(home=self.home / str(index))
+                with instance.locked():
+                    if case == 'directory-fd':
+                        fd = os.open(instance.socket.parent, os.O_RDONLY | os.O_DIRECTORY)
+                        try:
+                            server.bind(f'/proc/self/fd/{fd}/{instance.socket.name}')
+                        finally:
+                            os.close(fd)
+                    elif case == 'renamed':
+                        original = instance.socket.with_name('foreign.sock')
+                        server.bind(str(original))
+                        original.rename(instance.socket)
+                    else:
+                        server.bind(str(instance.socket))
+                        server.listen()
+                    instance.socket.chmod(0o600)
+                    info = instance.socket.lstat()
+                    before = self.write_incomplete_start(instance)
+
+                self.assert_incomplete_start_conflict(instance, before)
+                self.assertEqual(instance.socket.lstat(), info)
+                if case == 'listening':
+                    server.settimeout(2)
+                    connection, _ = server.accept()
+                    with connection:
+                        connection.settimeout(2)
+                        self.assertEqual(connection.recv(1), b'')
+
+    def test_interrupted_start_preserves_live_or_unverifiable_process(self):
+        instance = self.instance()
+        with instance.locked(), socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(instance.socket))
+            instance.socket.chmod(0o600)
+            info = instance.socket.lstat()
+            before = self.write_incomplete_start(instance, pid=os.getpid(), start=bridge._process_start(os.getpid()))
+
+        self.assert_incomplete_start_conflict(instance, before)
+        self.assertEqual(instance.socket.lstat(), info)
+        for error_type in (PermissionError, FileNotFoundError):
+            with self.subTest(error_type=error_type), mock.patch.object(bridge, '_process_stat', side_effect=error_type):
+                self.assert_incomplete_start_conflict(instance, before)
+                self.assertEqual(instance.socket.lstat(), info)
+
+    def test_interrupted_start_preserves_socket_replaced_during_probe(self):
+        instance = self.instance()
+        with instance.locked(), socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(instance.socket))
+            instance.socket.chmod(0o600)
+            before = self.write_incomplete_start(instance)
+        connect = socket.socket.connect
+
+        def replace_on_refusal(peer, path):
+            try:
+                connect(peer, path)
+            except ConnectionRefusedError:
+                instance.socket.rename(instance.socket.with_suffix('.saved'))
+                with socket.socket(socket.AF_UNIX) as replacement:
+                    replacement.bind(path)
+                    instance.socket.chmod(0o600)
+                raise
+
+        with mock.patch.object(socket.socket, 'connect', new=replace_on_refusal):
+            self.assert_incomplete_start_conflict(instance, before)
+        self.assertNotEqual(instance.socket.lstat().st_ino, instance.socket.with_suffix('.saved').lstat().st_ino)
+
+    def test_interrupted_start_keeps_metadata_and_socket_validation(self):
+        instance = self.instance()
+        with instance.locked(), socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(instance.socket))
+        instance.socket.chmod(0o660)
+        before = self.write_incomplete_start(instance)
+        info = instance.socket.lstat()
+        self.assert_incomplete_start_conflict(instance, before)
+        self.assertEqual(instance.socket.lstat(), info)
+
+        instance.socket.chmod(0o600)
+        info = instance.socket.lstat()
+        lstat = Path.lstat
+        foreign = types.SimpleNamespace(st_mode=info.st_mode, st_uid=info.st_uid + 1,
+                                        st_ino=info.st_ino, st_dev=info.st_dev)
+        with mock.patch.object(Path, 'lstat', new=lambda path: foreign if path == instance.socket else lstat(path)):
+            self.assert_incomplete_start_conflict(instance, before)
+        self.assertEqual(instance.socket.lstat(), info)
+
+        for mutation in ({'inode': info.st_ino}, {'device': info.st_dev}, {'secret': 'broken'},
+                         {'inode': info.st_ino + 1, 'device': info.st_dev},
+                         {'inode': info.st_ino, 'device': info.st_dev + 1}):
+            with self.subTest(mutation=mutation):
+                before = self.write_incomplete_start(instance, **mutation)
+                self.assert_incomplete_start_conflict(instance, before)
+                self.assertEqual(instance.socket.lstat(), info)
 
     def test_live_mismatched_pid_with_unlistened_socket_is_preserved(self):
         self.assert_untrusted_listener_is_preserved(os.getpid(), bridge._process_start(os.getpid()), listen=False)

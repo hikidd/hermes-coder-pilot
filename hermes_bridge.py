@@ -229,7 +229,14 @@ def _recorded_process_exited(value: dict) -> bool:
         state, start = _process_stat(Path(f"/proc/{value['pid']}"))
         return state in ("Z", "X") or start != str(value["start"])
     except FileNotFoundError:
-        return True
+        # /proc 可能隐藏仍存活的进程。用信号 0 区分不可见和不存在。
+        try:
+            os.kill(value["pid"], 0)
+        except ProcessLookupError:
+            return True
+        except (OSError, OverflowError):
+            pass
+        return False
     except (OSError, IndexError):
         return False
 
@@ -331,21 +338,26 @@ class Runtime(_RuntimeBase):
             raise BridgeError("runtime_conflict", "socket 路径无法安全校验；已保留现有文件。") from None
         raise BridgeError("runtime_conflict", "socket 路径经过符号链接；已保留现有文件。")
 
-    def read_metadata(self) -> dict | None:
+    def read_metadata(self, *, allow_incomplete_start: bool = False) -> dict | None:
         if not self.metadata.exists() and not self.metadata.is_symlink():
             return None
         try:
             fd = _private_file(self.metadata, os.O_RDONLY)
             with os.fdopen(fd, "r", encoding="utf-8") as source:
                 value = json.load(source)
-            if (not isinstance(value, dict) or value.get("socket") not in {str(p) for p in self._socket_paths()}
+            if (not isinstance(value, dict) or not isinstance(value.get("socket"), str)
+                    or value["socket"] not in {str(p) for p in self._socket_paths()}
                     or type(value.get("pid")) is not int or value["pid"] <= 0
                     or not re.fullmatch(r"[0-9]+", str(value.get("start", "")))
                     or not re.fullmatch(r"[a-f0-9]{64}", str(value.get("secret", "")))
                     or not isinstance(value.get("clients"), dict)
-                    or type(value.get("inode")) is not int or type(value.get("device")) is not int
                     or ("protocol" in value and (type(value["protocol"]) is not int or value["protocol"] != PROTOCOL))):
                 raise ValueError("metadata")
+            if type(value.get("inode")) is not int or type(value.get("device")) is not int:
+                if not (allow_incomplete_start and value["socket"] == str(self.socket)
+                        and "inode" in value and "device" in value
+                        and value["inode"] is None and value["device"] is None):
+                    raise ValueError("metadata socket identity")
             return value
         except (OSError, ValueError, BridgeError):
             raise BridgeError("runtime_conflict", "插件运行记录不可用；请检查私有运行目录，不会覆盖已有连接。") from None
@@ -359,7 +371,7 @@ class Runtime(_RuntimeBase):
                     or (directory == self.directory and stat.S_IMODE(info.st_mode) != 0o700)):
                 raise BridgeError("runtime_permissions", "插件运行目录的类型、所有者或权限不正确。")
 
-    def _socket_info(self, value: dict):
+    def _socket_info(self, value: dict, *, incomplete_start: bool = False):
         path = Path(value["socket"])
         if path not in self._socket_paths():
             raise BridgeError("runtime_conflict", "socket 路径不属于当前 profile。")
@@ -386,9 +398,13 @@ class Runtime(_RuntimeBase):
             return None
         except OSError:
             raise BridgeError("runtime_conflict", "socket 路径无法安全校验；已保留现有文件。") from None
+        expected = value.get("device"), value.get("inode")
+        # Node 在 bind 时使用 umask 077，就绪前才收紧为 0600。
+        modes = (0o600, 0o700) if incomplete_start else (0o600,)
         if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
-                or (info.st_dev, info.st_ino) != (value.get("device"), value.get("inode"))):
+                or stat.S_IMODE(info.st_mode) not in modes
+                or (expected != (info.st_dev, info.st_ino)
+                    and not (incomplete_start and expected == (None, None)))):
             raise BridgeError("runtime_conflict", "socket 身份或权限不匹配；已保留现有文件。")
         return info
 
@@ -479,22 +495,70 @@ class Runtime(_RuntimeBase):
         except (OSError, http.client.HTTPException, ValueError, AttributeError):
             raise BridgeError("runtime_unavailable", "私有核心未正常响应；请检查插件日志，不会自动重发输入。") from None
 
-    def _remove_stale_socket(self, value: dict | None) -> bool:
+    @staticmethod
+    def _socket_unbound(info: os.stat_result) -> bool:
+        # 仅 bind 的 socket 也会拒绝连接。用 UNIX_DIAG_VFS 按设备号和 inode
+        # 检查内核是否仍持有该文件，涵盖通过目录 fd 或其他路径绑定的情况。
+        netlink_sock_diag, sock_diag_by_family = 4, 20
+        nlmsg_done, nlm_f_request_dump, nlm_f_dump_intr = 3, 0x301, 0x10
+        udiag_show_vfs, unix_diag_vfs = 2, 1
+        identity = (info.st_ino & 0xFFFFFFFF, (os.major(info.st_dev) << 20) | os.minor(info.st_dev))
+        header = struct.Struct("=IHHII")
+        request = struct.pack("=BBHIIIII", socket.AF_UNIX, 0, 0, 0xFFFFFFFF,
+                              0, udiag_show_vfs, 0xFFFFFFFF, 0xFFFFFFFF)
+        try:
+            with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, netlink_sock_diag) as diag:
+                diag.settimeout(1.0)
+                diag.sendto(header.pack(header.size + len(request), sock_diag_by_family,
+                                        nlm_f_request_dump, 1, 0) + request, (0, 0))
+                while True:
+                    data, _, flags, sender = diag.recvmsg(65536)
+                    if not data or sender[0] != 0 or flags & socket.MSG_TRUNC:
+                        return False
+                    offset = 0
+                    while offset < len(data):
+                        length, kind, flags, sequence, _ = header.unpack_from(data, offset)
+                        if (not header.size <= length <= len(data) - offset
+                                or sequence != 1 or flags & nlm_f_dump_intr):
+                            return False
+                        payload = data[offset + header.size:offset + length]
+                        if kind == nlmsg_done:
+                            return struct.unpack_from("=i", payload)[0] == 0
+                        if kind != sock_diag_by_family or len(payload) < 16:
+                            return False
+                        attribute = 16  # unix_diag_msg 的长度。
+                        while attribute < len(payload):
+                            size, kind = struct.unpack_from("=HH", payload, attribute)
+                            if not 4 <= size <= len(payload) - attribute:
+                                return False
+                            if kind == unix_diag_vfs:
+                                if size != 12 or struct.unpack_from("=II", payload, attribute + 4) == identity:
+                                    return False
+                            attribute += (size + 3) & ~3
+                        offset += (length + 3) & ~3
+        except (AttributeError, OSError, struct.error):
+            return False
+
+    def _remove_stale_socket(self, value: dict | None, *, incomplete_start: bool = False) -> bool:
         if value is None:
             if not self.socket.exists() and not self.socket.is_symlink():
                 return False
             raise BridgeError("runtime_conflict", "socket 已被其他文件或服务占用，不会删除或替换。")
-        if self._socket_info(value) is None:
-            return False
-        if not _recorded_process_exited(value):
+        info = self._socket_info(value, incomplete_start=incomplete_start)
+        if (incomplete_start or info is not None) and not _recorded_process_exited(value):
             raise BridgeError("runtime_conflict", "socket 已被其他文件或服务占用，不会删除或替换。")
+        if info is None:
+            return False
         # 其他进程可能仍持有监听句柄。只尝试连接，不发送请求或凭据。
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(1.0)
                 peer.connect(value["socket"])
         except ConnectionRefusedError:
-            if _recorded_process_exited(value) and self._socket_info(value) is not None:
+            observed = {**value, "device": info.st_dev, "inode": info.st_ino} if incomplete_start else value
+            if ((not incomplete_start or self._socket_unbound(info))
+                    and _recorded_process_exited(value)
+                    and self._socket_info(observed, incomplete_start=incomplete_start) is not None):
                 Path(value["socket"]).unlink(missing_ok=True)
                 return True
         except OSError:
@@ -557,7 +621,11 @@ class Runtime(_RuntimeBase):
                 raise BridgeError("build_missing", "Node 核心产物缺失，请先构建或安装完整的 coder-pilot 包。")
             config = os.environ.get("HERMES_CODER_TERMINAL_CONFIG", "")
             fingerprint = hashlib.sha256(self.host.read_bytes() + b"\0" + config.encode()).hexdigest()
-            value = self.read_metadata()
+            value = self.read_metadata(allow_incomplete_start=True)
+            if value is not None and value["inode"] is None:
+                self._remove_stale_socket(value, incomplete_start=True)
+                self.metadata.unlink()
+                value = None
             legacy = value is not None and value["socket"] != str(self.socket)
             previous = value.get("fingerprint") if value is not None else None
             changed = value is not None and previous != fingerprint
