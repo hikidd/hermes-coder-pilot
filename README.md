@@ -48,7 +48,7 @@ hermes plugins enable coder-pilot
 
 ## 定时任务与看板 worker
 
-在目标 Hermes profile 的 CoderPilot 面板登录 Coder，并让 cron 或看板 worker 加载 `coder-pilot` 工具集。三类工具调用都使用目标 profile 的 Coder 登录，既有「记住登录」凭据可继续使用，路径为 `<Hermes home>/plugin-data/coder-pilot/contexts/<hash>/credential.json`。cron 按任务授权和看板授权开关自 `v2.1.0` 移除。
+在目标 Hermes profile 的 CoderPilot 面板登录 Coder，并让 cron 或看板 worker 加载 `coder-pilot` 工具集。三类工具调用都使用目标 profile 的 Coder 登录，既有「记住登录」凭据可继续使用，路径为 `<Hermes home>/plugin-data/coder-pilot/contexts/<hash>/credential.json`。cron 按任务授权和看板授权开关自 `v2.1.1` 移除。
 
 CoderPilot 支持 Hermes 内置计划触发、`in 1m` 等 one-shot，以及 `cronjob_manage run` 和 Dashboard「立即运行」。巡检可先用 `coder_list_workspaces(scope=all)` 分页枚举当前凭据可见的工作区，再用 `coder_list_sessions` 汇总各 Agent 的 cc 状态。`deliver: inbox`、`bot-chat` 和 `failure_deliver` 等投递由 Hermes 执行。
 
